@@ -1,0 +1,4 @@
+{"timestamp":"2025-01-15T09:00:00Z","severity":"info","source":"demo-auth","event_type":"authentication","host":"demo-workstation","user":"analyst","message":"Successful local sign-in","source_ip":"192.0.2.10"}
+{"timestamp":"2025-01-15T09:03:00Z","severity":"medium","source":"demo-auth","event_type":"authentication","host":"demo-workstation","user":"guest","message":"Failed sign-in for disabled account","source_ip":"198.51.100.7"}
+{"timestamp":"2025-01-15T09:05:00Z","severity":"high","source":"demo-process","event_type":"process","host":"demo-workstation","user":"analyst","message":"powershell.exe -EncodedCommand ZGVtbw==","process_id":4120,"parent_process":"winword.exe"}
+{"timestamp":"2025-01-15T09:07:00Z","severity":"low","source":"demo-network","event_type":"connection","host":"demo-server","message":"Outbound connection blocked by policy","destination_ip":"203.0.113.42"}

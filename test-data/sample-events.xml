@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Events>
+  <Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event">
+    <System>
+      <Provider Name="DEMO audit service" />
+      <EventID>1001</EventID>
+      <Level>3</Level>
+      <TimeCreated SystemTime="2026-01-01T00:00:00Z" />
+      <Computer>demo-host</Computer>
+    </System>
+    <EventData>
+      <Data Name="UserName">demo-analyst</Data>
+      <Data Name="message">Local audit &amp; review</Data>
+      <Data Name="SourceIp">192.0.2.27</Data>
+    </EventData>
+  </Event>
+  <Event source="DEMO application">
+    <message><![CDATA[Export finished <locally>]]></message>
+    <host>demo-host</host>
+  </Event>
+</Events>

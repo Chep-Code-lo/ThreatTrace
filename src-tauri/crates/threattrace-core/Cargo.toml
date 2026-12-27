@@ -1,0 +1,41 @@
+[package]
+name = "threattrace-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+chrono.workspace = true
+uuid.workspace = true
+rusqlite = { version = "0.44", features = ["bundled", "functions", "backup", "hooks", "limits"] }
+csv = "1.4"
+sha2 = "0.10"
+tempfile = "3"
+regex = "1.13"
+url = "2"
+parking_lot = { version = "0.12", features = ["arc_lock"] }
+printpdf = { version = "0.14", default-features = false }
+quick-xml = "0.42"
+
+[features]
+default = []
+remote = ["dep:reqwest", "dep:keyring"]
+
+[dependencies.reqwest]
+version = "0.13"
+default-features = false
+features = ["json", "query", "form", "native-tls", "stream"]
+optional = true
+
+[dependencies.keyring]
+version = "3"
+features = ["windows-native", "apple-native", "sync-secret-service", "crypto-rust"]
+optional = true
+

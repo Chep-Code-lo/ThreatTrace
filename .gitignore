@@ -1,0 +1,12 @@
+node_modules/
+target/
+dist/
+*.log
+*.db
+*.db-shm
+*.db-wal
+*.ttbackup
+*.ttbackup-journal
+.env*
+!.env.example
+src-tauri/gen/

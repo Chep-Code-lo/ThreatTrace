@@ -1,0 +1,4 @@
+[
+  {"timestamp":"2025-01-15T09:00:00Z","severity":"info","source":"demo-app","host":"demo-server","message":"Application service started"},
+  {"timestamp":"2025-01-15T09:10:00Z","severity":"medium","source":"demo-app","host":"demo-server","message":"Repeated configuration validation errors"}
+]

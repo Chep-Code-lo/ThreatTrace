@@ -1,0 +1,33 @@
+[package]
+name = "threattrace"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Offline desktop security event investigation"
+default-run = "threattrace"
+
+[features]
+custom-protocol = ["tauri/custom-protocol"]
+
+[lib]
+name = "threattrace_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2.8", features = [] }
+
+[dependencies]
+threattrace-core = { path = "crates/threattrace-core" }
+tauri = { version = "2.13", features = [] }
+tauri-plugin-dialog = "2.9"
+serde.workspace = true
+tracing.workspace = true
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tracing-appender = "0.2"
+tokio.workspace = true
+uuid.workspace = true
+chrono.workspace = true
+
+[dev-dependencies]
+tempfile = "3"

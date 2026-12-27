@@ -1,0 +1,125 @@
+//! Reproducible local hot-cache query benchmark. Does not measure desktop startup or UI latency.
+use sha2::{Digest, Sha256};
+use std::time::Instant;
+use threattrace_core::{models::*, Database};
+
+fn percentile(mut values: Vec<f64>, fraction: f64) -> f64 {
+    values.sort_by(f64::total_cmp);
+    values[((values.len() as f64 * fraction).ceil() as usize).saturating_sub(1)]
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let count = std::env::args()
+        .nth(1)
+        .map(|value| value.parse::<usize>())
+        .transpose()?
+        .unwrap_or(100_000);
+    if !(1_000..=1_000_000).contains(&count) {
+        return Err("Dataset size must be between 1000 and 1000000".into());
+    }
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("benchmark.db");
+    let database = Database::open(&path)?;
+    let job = ImportJob {
+        id: "benchmark".into(),
+        name: "DEMO generated benchmark".into(),
+        format: ImportFormat::Jsonl,
+        status: ImportStatus::Completed,
+        processed: count as u64,
+        imported: count as u64,
+        duplicates: 0,
+        failed: 0,
+        bytes_read: 0,
+        total_bytes: 0,
+        started_at: 0,
+        finished_at: Some(0),
+        error: None,
+    };
+    database.create_import_job(&job)?;
+    let started = Instant::now();
+    for first in (0..count).step_by(1000) {
+        let events = (first..(first + 1000).min(count))
+            .map(|index| {
+                let message = format!(
+                    "DEMO authentication attempt {} on host {}",
+                    index,
+                    index % 100
+                );
+                let raw = serde_json::json!({"message":message,"index":index}).to_string();
+                NewEvent {
+                    timestamp: Some(1_735_689_600_000 + index as i64 * 1000),
+                    severity: if index.is_multiple_of(5) {
+                        Severity::High
+                    } else {
+                        Severity::Info
+                    },
+                    source: format!("DEMO-source-{}", index % 10),
+                    event_type: Some("authentication".into()),
+                    host: Some(format!("DEMO-host-{}", index % 100)),
+                    user: Some(format!("DEMO-user-{}", index % 50)),
+                    source_ip: Some(format!("192.0.2.{}", index % 250 + 1)),
+                    destination_ip: None,
+                    message,
+                    fingerprint: format!("{:x}", Sha256::digest(raw.as_bytes())),
+                    fields: serde_json::json!({"index":index}),
+                    raw,
+                    record_number: index as u64 + 1,
+                }
+            })
+            .collect::<Vec<_>>();
+        database.insert_events(&job.id, &events, true)?;
+    }
+    let insert_ms = started.elapsed().as_secs_f64() * 1000.0;
+    let started = Instant::now();
+    let reopened = Database::open(&path)?;
+    let open_ms = started.elapsed().as_secs_f64() * 1000.0;
+    let cases = [
+        (
+            "simple_page",
+            EventQuery {
+                limit: 100,
+                ..Default::default()
+            },
+        ),
+        (
+            "severity_source_filter",
+            EventQuery {
+                limit: 100,
+                severity: vec![Severity::High],
+                source: Some("DEMO-source-0".into()),
+                ..Default::default()
+            },
+        ),
+        (
+            "fts_boolean_filter",
+            EventQuery {
+                limit: 100,
+                query: "authentication AND host:DEMO-host-0".into(),
+                ..Default::default()
+            },
+        ),
+    ];
+    let mut measurements = serde_json::Map::new();
+    for (name, query) in cases {
+        for _ in 0..3 {
+            std::hint::black_box(reopened.query_events(&query)?);
+        }
+        let mut samples = Vec::with_capacity(30);
+        for _ in 0..30 {
+            let started = Instant::now();
+            std::hint::black_box(reopened.query_events(&query)?);
+            samples.push(started.elapsed().as_secs_f64() * 1000.0);
+        }
+        measurements.insert(name.into(), serde_json::json!({"p50_ms":percentile(samples.clone(),0.5),"p95_ms":percentile(samples,0.95),"samples":30}));
+    }
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&serde_json::json!({
+            "dataset_events":count,"build_profile":if cfg!(debug_assertions) {"debug"} else {"release"},
+            "methodology":"Deterministic synthetic records, 1000-record prepared transaction batches, 3 warmups then 30 samples, hot filesystem cache, new connection per query, page100 plus exact count, no concurrent import, no IPC/UI timing",
+            "core_database_reopen_ms":open_ms,"batch_insert_ms":insert_ms,"database_bytes":reopened.status()?.database_bytes,"queries":measurements,
+            "limitations":"Does not measure parsing throughput, idle memory, desktop startup, UI latency, cold cache, or cross-platform performance"
+        }))?
+    );
+    Ok(())
+}

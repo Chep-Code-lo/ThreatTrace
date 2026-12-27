@@ -1,0 +1,4 @@
+{"timestamp":"2025-01-15T09:00:00Z","severity":"info","message":"Valid demo event before malformed data"}
+{this is not valid JSON}
+{"timestamp":"not-a-time","message":"Invalid timestamp is recorded as an import error"}
+{"message":"Valid demo event after malformed data"}

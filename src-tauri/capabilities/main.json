@@ -1,0 +1,15 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "main",
+  "description": "Only local investigation commands and native event subscriptions for the main window.",
+  "windows": ["main"],
+  "permissions": [
+    "core:event:allow-listen", "core:event:allow-unlisten",
+    "allow-get-dashboard", "allow-query-events", "allow-get-event", "allow-list-sources",
+    "allow-get-database-status", "allow-select-import-files", "allow-preview-import",
+    "allow-backup-database", "allow-select-database-backup", "allow-restore-database",
+    "allow-get-database-job", "allow-cancel-database-job",
+    "allow-start-import", "allow-cancel-import", "allow-list-import-jobs",
+    "allow-list-import-errors", "allow-export-events", "allow-cancel-export"
+  ]
+}

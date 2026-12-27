@@ -1,0 +1,14 @@
+{
+  "batch_insert_ms": 70832.1898,
+  "build_profile": "release",
+  "core_database_reopen_ms": 4.8938999999999995,
+  "database_bytes": 69099520,
+  "dataset_events": 100000,
+  "limitations": "Does not measure parsing throughput, idle memory, desktop startup, UI latency, cold cache, or cross-platform performance",
+  "methodology": "Deterministic synthetic records, 1000-record prepared transaction batches, 3 warmups then 30 samples, hot filesystem cache, new connection per query, page100 plus exact count, no concurrent import, no IPC/UI timing",
+  "queries": {
+    "fts_boolean_filter": { "p50_ms": 98.5443, "p95_ms": 202.6422, "samples": 30 },
+    "severity_source_filter": { "p50_ms": 94.3582, "p95_ms": 106.6828, "samples": 30 },
+    "simple_page": { "p50_ms": 17.4028, "p95_ms": 21.284999999999997, "samples": 30 }
+  }
+}

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-export-events"
+description = "Enables the export_events command without any pre-configured scope."
+commands.allow = ["export_events"]
+
+[[permission]]
+identifier = "deny-export-events"
+description = "Denies the export_events command without any pre-configured scope."
+commands.deny = ["export_events"]

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-select-database-backup"
+description = "Enables the select_database_backup command without any pre-configured scope."
+commands.allow = ["select_database_backup"]
+
+[[permission]]
+identifier = "deny-select-database-backup"
+description = "Denies the select_database_backup command without any pre-configured scope."
+commands.deny = ["select_database_backup"]
