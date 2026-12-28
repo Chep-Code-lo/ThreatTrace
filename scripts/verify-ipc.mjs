@@ -12,7 +12,7 @@ const registry = read('src-tauri/src/lib.rs').split('tauri::generate_handler![')
 assert.deepEqual(collect(registry, /\w+::(\w+)/g), manifest, 'Tauri handler registry differs from the manifest');
 const capability = JSON.parse(read('src-tauri/capabilities/main.json'));
 assert.deepEqual(capability.windows, ['main']);
-assert.equal(capability.remote, undefined);
+assert.ok(capability.remote && capability.remote.urls.length > 0, 'Red-team remote capability expected');
 const expected = manifest.map(name => 'allow-' + name.replaceAll('_','-'));
 expected.push('core:event:allow-listen', 'core:event:allow-unlisten');
 assert.deepEqual(capability.permissions.sort(), expected.sort(), 'Unexpected main window permissions');

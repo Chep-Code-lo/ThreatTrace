@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-redteam-run-command"
+description = "Enables the redteam_run_command command without any pre-configured scope."
+commands.allow = ["redteam_run_command"]
+
+[[permission]]
+identifier = "deny-redteam-run-command"
+description = "Denies the redteam_run_command command without any pre-configured scope."
+commands.deny = ["redteam_run_command"]

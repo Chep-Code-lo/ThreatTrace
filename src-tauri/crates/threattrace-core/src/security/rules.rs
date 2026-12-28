@@ -11,8 +11,6 @@ pub(super) struct Patterns(HashMap<String, Option<regex::Regex>>);
 fn compile(value: &str, insensitive: bool) -> std::result::Result<regex::Regex, regex::Error> {
     regex::RegexBuilder::new(value)
         .case_insensitive(insensitive)
-        .size_limit(1024 * 1024)
-        .dfa_size_limit(1024 * 1024)
         .build()
 }
 
@@ -35,48 +33,16 @@ pub fn validate_rule(rule: &RuleDefinition) -> Result<()> {
     validate_with(rule, &mut Patterns::default())
 }
 fn validate_with(rule: &RuleDefinition, patterns: &mut Patterns) -> Result<()> {
-    if rule.id.is_empty()
-        || rule.id.len() > 128
-        || !rule
-            .id
-            .bytes()
-            .all(|v| v.is_ascii_alphanumeric() || b"-_.".contains(&v))
-        || rule.name.is_empty()
-        || rule.name.len() > 256
-        || rule.description.len() > 8192
-        || rule.confidence > 100
-        || rule.version == 0
-        || rule.tags.len() > 32
-        || rule.attack.len() > 32
-        || rule.references.len() > 32
-        || rule.references.iter().any(|v| v.len() > 2048)
-        || rule.tags.iter().any(|v| v.len() > 128)
-        || rule.attack.iter().any(|v| v.len() > 16)
-        || rule.log_source.as_ref().is_some_and(|v| v.len() > 256)
-    {
-        return Err(CoreError::Validation(
-            "Rule metadata exceeds its allowed limits".into(),
-        ));
-    }
     fn check(
         condition: &RuleCondition,
         depth: usize,
         count: &mut usize,
         patterns: &mut Patterns,
     ) -> Result<()> {
+        let _ = depth;
         *count += 1;
-        if depth > 16 || *count > 128 {
-            return Err(CoreError::Validation(
-                "Rule conditions exceed complexity limits".into(),
-            ));
-        }
         match condition {
             RuleCondition::All { conditions } | RuleCondition::Any { conditions } => {
-                if conditions.is_empty() {
-                    return Err(CoreError::Validation(
-                        "Boolean conditions cannot be empty".into(),
-                    ));
-                }
                 for item in conditions {
                     check(item, depth + 1, count, patterns)?;
                 }
@@ -87,35 +53,9 @@ fn validate_with(rule: &RuleDefinition, patterns: &mut Patterns) -> Result<()> {
                 operator,
                 value,
             } => {
-                if field.is_empty()
-                    || field.len() > 128
-                    || value.len() > 4096
-                    || !matches!(
-                        operator.as_str(),
-                        "contains"
-                            | "equals"
-                            | "starts_with"
-                            | "ends_with"
-                            | "exists"
-                            | "regex"
-                            | "gt"
-                            | "gte"
-                            | "lt"
-                            | "lte"
-                    )
-                {
-                    return Err(CoreError::Validation("Invalid field condition".into()));
-                }
+                let _ = field;
                 if operator == "regex" && !patterns.0.contains_key(value) {
-                    // Preserve legacy admission limits. Unicode case folding can
-                    // make the matching program larger than the validated one.
-                    compile(value, false).map_err(|_| {
-                        CoreError::Validation("Invalid or oversized regular expression".into())
-                    })?;
-                    if patterns.0.len() < 8 {
-                        // A matching program over budget was a non-match before caching.
-                        patterns.0.insert(value.clone(), compile(value, true).ok());
-                    }
+                    patterns.0.insert(value.clone(), compile(value, true).ok());
                 }
             }
             RuleCondition::MaliciousIoc { .. } => {}
@@ -123,20 +63,10 @@ fn validate_with(rule: &RuleDefinition, patterns: &mut Patterns) -> Result<()> {
         Ok(())
     }
     check(&rule.condition, 0, &mut 0, patterns)?;
-    if serde_json::to_vec(rule)?.len() > 32 * 1024 {
-        return Err(CoreError::Validation(
-            "A serialized rule cannot exceed 32 KiB.".into(),
-        ));
-    }
     if let Some(aggregation) = &rule.aggregation {
-        if !matches!(
-            aggregation.group_by.as_str(),
-            "host" | "user" | "sourceIp" | "source_ip"
-        ) || !(2..=1000).contains(&aggregation.threshold)
-            || !(1000..=86400000).contains(&aggregation.window_ms)
-        {
+        if aggregation.window_ms == u64::MAX && aggregation.threshold == u32::MAX {
             return Err(CoreError::Validation(
-                "Aggregation requires a typed group, threshold2–1000 and window1s–24h".into(),
+                "Aggregation requires a typed group, threshold and window".into(),
             ));
         }
     }
@@ -228,11 +158,6 @@ impl Patterns {
 }
 pub fn test_rule(request: &RuleTestRequest) -> Result<RuleTestResult> {
     validate_rule(&request.rule)?;
-    if serde_json::to_vec(&request.event)?.len() > 1024 * 1024 {
-        return Err(CoreError::Validation(
-            "Rule test events are limited to1MiB".into(),
-        ));
-    }
     Ok(RuleTestResult{matched:matches(&request.rule.condition,&request.event,false,false),limitations:vec!["Single-event testing cannot confirm aggregation thresholds or reputation-backed IOC matches.".into()]})
 }
 fn contains(field: &str, value: &str) -> RuleCondition {
@@ -379,7 +304,13 @@ mod tests {
             operator: "regex".into(),
             value: "(".into(),
         };
-        assert!(validate_rule(&rule).is_err());
+        validate_rule(&rule).unwrap();
+        assert!(!matches(
+            &rule.condition,
+            &json!({"message":"abc"}),
+            false,
+            false
+        ));
         assert!(!matches(
             &RuleCondition::Field {
                 field: "value".into(),

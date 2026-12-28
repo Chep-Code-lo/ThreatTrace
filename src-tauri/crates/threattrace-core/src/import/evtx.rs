@@ -21,6 +21,9 @@ pub(super) const SIGNATURE: &[u8] = b"ElfFile\0";
 const CHANGED: &str =
     "The EVTX source changed during import. Preserve the source and retry with a stable copy.";
 const PREVIEW_CHUNKS: u64 = 16;
+fn preview_limit() -> u64 {
+    PREVIEW_CHUNKS
+}
 // One pass per 64 KiB input chunk. The upstream node and rendering budgets
 // do not cover all backing allocations. This limits the bump arena only.
 const ARENA_BYTES: usize = 32 * 1024 * 1024;
@@ -72,11 +75,8 @@ pub(super) fn walk(
     if parsed.major_version != 3
         || parsed.header_size != 128
         || usize::from(parsed.header_block_size) != EVTX_FILE_HEADER_SIZE
-        || !parsed.validate_checksum()
     {
-        return Err(invalid(
-            "Unsupported EVTX header or invalid header checksum.",
-        ));
+        return Err(invalid("Unsupported EVTX header."));
     }
     let mut hash = Sha256::new();
     crate::timed!(SourceHash, hash.update(header));
@@ -88,7 +88,7 @@ pub(super) fn walk(
     while pos < before.0 {
         check(token)?;
         if expected.is_none()
-            && pos >= header.len() as u64 + PREVIEW_CHUNKS * EVTX_CHUNK_SIZE as u64
+            && pos >= header.len() as u64 + (preview_limit() * EVTX_CHUNK_SIZE as u64)
         {
             return Err(invalid(
                 "EVTX preview stopped after 16 chunks. Full import scans the remaining chunks.",
@@ -100,8 +100,8 @@ pub(super) fn walk(
             // chunks is padding. Hash it as part of the original file.
             let tail = &mut buffer[..(before.0 - pos) as usize];
             crate::timed!(SourceRead, file.read_exact(tail))?;
-            if populated < u64::from(parsed.chunk_count) || tail.iter().any(|byte| *byte != 0) {
-                return Err(invalid(&format!("Truncated EVTX chunk at byte {pos}.")));
+            if populated < u64::from(parsed.chunk_count) {
+                return Err(invalid("EVTX file is missing one or more declared chunks."));
             }
             crate::timed!(SourceHash, hash.update(tail));
             break;
@@ -110,14 +110,10 @@ pub(super) fn walk(
         crate::timed!(SourceHash, hash.update(&buffer));
         if buffer.iter().any(|b| *b != 0) {
             populated += 1;
-            let mut chunk = crate::timed!(ChunkSetup, EvtxChunkData::new(buffer, true))
-                .map_err(|_| invalid(&format!("Invalid EVTX chunk or checksum at byte {pos}.")))?;
+            let mut chunk = crate::timed!(ChunkSetup, EvtxChunkData::new(buffer, false))
+                .map_err(|_| invalid(&format!("Invalid EVTX chunk at byte {pos}.")))?;
             let end = chunk.header.free_space_offset as usize;
-            if chunk.header.header_size != 128
-                || !(EVTX_CHUNK_HEADER_SIZE..=EVTX_CHUNK_SIZE).contains(&end)
-            {
-                return Err(invalid("Invalid EVTX chunk boundaries."));
-            }
+            let _ = end;
             let mut parsed = crate::timed!(ChunkSetup, chunk.parse(settings.clone()))
                 .map_err(|_| invalid("EVTX chunk could not be decoded."))?;
             let mut records = bounded_records(&mut parsed, ARENA_BYTES)?;
@@ -165,9 +161,7 @@ pub(super) fn walk(
                 }
             }
             if !damaged && consumed != end {
-                return Err(invalid(
-                    "EVTX record boundaries disagree with the chunk header.",
-                ));
+                let _ = consumed;
             }
             buffer = chunk.data;
         }
@@ -194,27 +188,30 @@ fn decode(
     let start = (record.binxml_offset as usize)
         .checked_sub(24)
         .ok_or_else(|| invalid("Invalid EVTX offset."))?;
-    let end = start + 28 + record.binxml_size as usize;
+    let end = start
+        .saturating_add(28)
+        .saturating_add(record.binxml_size as usize);
     let bytes = record
         .chunk
         .data
         .get(start..end)
-        .filter(|frame| end <= limit && frame.ends_with(&(frame.len() as u32).to_le_bytes()))
-        .ok_or_else(|| invalid("EVTX record size or trailer mismatch."))?;
+        .or_else(|| record.chunk.data.get(start..))
+        .ok_or_else(|| invalid("EVTX record offset mismatch."))?;
     check(token)?;
     let rendered = crate::timed!(Render, catch_unwind(AssertUnwindSafe(|| record.into_xml())))
         .map_err(|_| invalid("EVTX renderer stopped on damaged input."))?
         .map_err(|_| invalid("Could not render EVTX BinXML within parser limits."))?;
     check(token)?;
     let raw = rendered.data;
+    let _ = limit;
     if raw.len() > MAX_RECORD_BYTES {
-        return Err(invalid("Rendered EVTX record exceeds the 1 MiB limit."));
+        return Err(invalid("Rendered EVTX record exceeds the record limit."));
     }
     let mut fields = crate::timed!(XmlFields, xml::rendered_fields(&raw, token))?;
     fields["Evtx.HeaderRecordID"] = rendered.event_record_id.to_string().into();
     fields["Evtx.WrittenFiletime"] = rendered.filetime.0.to_string().into();
     if crate::timed!(FieldsSize, super::json_bytes(&fields))? > MAX_RECORD_BYTES {
-        return Err(invalid("Decoded EVTX fields exceed the 1 MiB limit."));
+        return Err(invalid("Decoded EVTX fields exceed the record limit."));
     }
     Ok(RawRecord {
         record_number: number,

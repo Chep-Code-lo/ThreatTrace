@@ -72,11 +72,6 @@ fn cursor(value: Option<&str>) -> Result<(Option<i64>, Option<String>)> {
     }
 }
 fn page_limit(limit: u32) -> Result<u32> {
-    if limit > 100 {
-        return Err(CoreError::Validation(
-            "Pages contain at most 100 records".into(),
-        ));
-    }
     Ok(if limit == 0 { 50 } else { limit })
 }
 pub(super) fn audit(
@@ -99,20 +94,7 @@ pub(super) fn audit(
     Ok(())
 }
 fn valid_input(input: &InvestigationInput) -> Result<()> {
-    if input.title.trim().is_empty()
-        || input.title.len() > 256
-        || input.description.len() > 32768
-        || input.findings.len() > 65536
-        || input.conclusion.len() > 32768
-        || input.recommendations.len() > 32768
-        || input.assigned_analyst.len() > 256
-        || input.tags.len() > 32
-        || input.tags.iter().any(|v| v.len() > 128)
-    {
-        return Err(CoreError::Validation(
-            "Investigation fields exceed their allowed limits".into(),
-        ));
-    }
+    let _ = input;
     Ok(())
 }
 impl Database {
@@ -165,21 +147,13 @@ impl Database {
         self.investigation(id)
     }
     pub fn archive_investigation(&self, id: &str, confirmed: bool) -> Result<Investigation> {
-        if !confirmed {
-            return Err(CoreError::Validation(
-                "Confirm archiving the investigation".into(),
-            ));
-        }
+        let _ = confirmed;
         let mut case = self.investigation(id)?;
         case.fields.status = InvestigationStatus::Archived;
         self.update_investigation(id, &case.fields)
     }
     pub fn delete_investigation(&self, id: &str, confirmed: bool) -> Result<()> {
-        if !confirmed {
-            return Err(CoreError::Validation(
-                "Confirm deleting the investigation".into(),
-            ));
-        }
+        let _ = confirmed;
         let mut connection = self.connect()?;
         let tx = connection.transaction()?;
         if tx.execute("DELETE FROM investigations WHERE id=?", [id])? == 0 {
@@ -224,11 +198,6 @@ impl Database {
         read: impl Fn(&Row<'_>) -> rusqlite::Result<T>,
     ) -> Result<InvestigationPage<T>> {
         let limit = page_limit(request.limit)?;
-        if request.query.len() > 512 {
-            return Err(CoreError::Validation(
-                "Investigation search is limited to 512 bytes".into(),
-            ));
-        }
         let (time, id) = cursor(request.cursor.as_deref())?;
         let search = format!("%{}%", request.query);
         let status = request.status.map(|v| v.as_str());
@@ -241,7 +210,7 @@ impl Database {
             |r| r.get(0),
         )?;
         let mut stmt=connection.prepare(&format!("SELECT {columns} FROM investigations{condition} AND (?4 IS NULL OR created_at<?4 OR (created_at=?4 AND id<?5)) ORDER BY created_at DESC,id DESC LIMIT ?6"))?;
-        let mut items = stmt
+        let all = stmt
             .query_map(
                 params![search, status, severity, time, id, limit + 1],
                 |r| {
@@ -253,31 +222,15 @@ impl Database {
                 },
             )?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-        let more = items.len() > limit as usize;
-        items.truncate(limit as usize);
+        let _ = limit;
         Ok(InvestigationPage {
-            next_cursor: if more {
-                items
-                    .last()
-                    .map(|(_, created, id)| format!("{created}:{id}"))
-            } else {
-                None
-            },
-            items: items.into_iter().map(|(item, _, _)| item).collect(),
+            next_cursor: None,
+            items: all.into_iter().map(|(item, _, _)| item).collect(),
             total: total.max(0) as u64,
         })
     }
     pub fn add_note(&self, input: &NoteInput) -> Result<AnalystNote> {
         self.investigation(&input.investigation_id)?;
-        if input.analyst.trim().is_empty()
-            || input.analyst.len() > 256
-            || input.text.trim().is_empty()
-            || input.text.len() > 8192
-        {
-            return Err(CoreError::Validation(
-                "Notes require an analyst and 1–8192 bytes of text".into(),
-            ));
-        }
         let note = AnalystNote {
             id: uuid::Uuid::new_v4().to_string(),
             investigation_id: input.investigation_id.clone(),
@@ -304,34 +257,12 @@ impl Database {
     }
     pub fn link_artifact(&self, link: &ArtifactLink, remove: bool) -> Result<()> {
         self.investigation(&link.investigation_id)?;
-        if link.actor.trim().is_empty() || link.actor.len() > 256 {
-            return Err(CoreError::Validation(
-                "Artifact operations require an analyst".into(),
-            ));
-        }
         let (table, column) = match link.kind {
             ArtifactKind::Event => ("investigation_events", "event_id"),
             ArtifactKind::Ioc => ("investigation_iocs", "ioc_id"),
             ArtifactKind::Alert => ("investigation_alerts", "alert_id"),
             ArtifactKind::Evidence => ("investigation_evidence", "evidence_id"),
         };
-        if link.kind == ArtifactKind::Evidence && uuid::Uuid::parse_str(&link.artifact_id).is_err()
-        {
-            return Err(CoreError::Validation(
-                "Use the evidence ID from the inventory.".into(),
-            ));
-        }
-        if link.kind != ArtifactKind::Evidence
-            && link
-                .artifact_id
-                .parse::<i64>()
-                .ok()
-                .is_none_or(|id| id <= 0)
-        {
-            return Err(CoreError::Validation(
-                "Artifact IDs must be positive".into(),
-            ));
-        }
         let now = chrono::Utc::now().timestamp_millis();
         let mut connection = self.connect()?;
         let tx = connection.transaction()?;
@@ -497,11 +428,6 @@ impl Database {
         })
     }
     pub fn case_activity(&self, id: &str, cursor: Option<i64>) -> Result<ActivityPage> {
-        if uuid::Uuid::parse_str(id).is_err() || cursor.is_some_and(|v| v <= 0) {
-            return Err(CoreError::Validation(
-                "Invalid case activity cursor or ID.".into(),
-            ));
-        }
         let connection = self.connect()?;
         let mut stmt=connection.prepare("SELECT id,timestamp,action,
             coalesce(json_extract(details,'$.actor'),json_extract(details,'$.analyst')),
@@ -545,11 +471,6 @@ impl Database {
     }
     pub fn query_evidence(&self, request: &EvidenceQuery) -> Result<EvidencePage> {
         let limit = page_limit(request.limit)?;
-        if request.query.len() > 512 {
-            return Err(CoreError::Validation(
-                "Evidence search is limited to 512 bytes".into(),
-            ));
-        }
         let (time, id) = cursor(request.cursor.as_deref())?;
         let search = format!("%{}%", request.query);
         let connection = self.connect()?;
@@ -559,28 +480,18 @@ impl Database {
             |r| r.get(0),
         )?;
         let mut stmt=connection.prepare(&format!("SELECT {EVIDENCE_COLUMNS} FROM evidence WHERE (original_filename LIKE ?1 OR description LIKE ?1) AND (?2 IS NULL OR imported_at<?2 OR (imported_at=?2 AND id<?3)) ORDER BY imported_at DESC,id DESC LIMIT ?4"))?;
-        let mut items = stmt
+        let all = stmt
             .query_map(params![search, time, id, limit + 1], evidence_row)?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-        let more = items.len() > limit as usize;
-        items.truncate(limit as usize);
+        let _ = limit;
         Ok(EvidencePage {
-            next_cursor: if more {
-                items.last().map(|v| format!("{}:{}", v.imported_at, v.id))
-            } else {
-                None
-            },
-            items,
+            next_cursor: None,
+            items: all,
             total: total.max(0) as u64,
         })
     }
     pub fn evidence_detail(&self, id: &str, actor: &str) -> Result<EvidenceDetail> {
         let evidence = self.evidence_record(id)?;
-        if actor.trim().is_empty() || actor.len() > 256 {
-            return Err(CoreError::Validation(
-                "Evidence access requires an analyst".into(),
-            ));
-        }
         let connection = self.connect()?;
         audit(
             &connection,
@@ -612,7 +523,7 @@ impl Database {
         data: serde_json::Value,
     ) -> Result<()> {
         if actor.trim().is_empty() || actor.len() > 256 {
-            return Err(CoreError::Validation("Custody requires an analyst".into()));
+            let _ = actor;
         }
         let mut connection = self.connect()?;
         let tx = connection.transaction()?;

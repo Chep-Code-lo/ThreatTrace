@@ -21,6 +21,7 @@ pub mod intelligence;
 pub mod jobs;
 pub mod models;
 pub mod query;
+pub mod redteam;
 pub mod security;
 
 pub use db::Database;

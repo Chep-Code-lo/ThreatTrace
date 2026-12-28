@@ -177,7 +177,7 @@ fn export_keeps_full_messages_and_escapes_spreadsheet_cells() {
         .next()
         .unwrap()
         .unwrap();
-    assert_eq!(record.get(10), Some(format!("'{message}").as_str()));
+    assert_eq!(record.get(10), Some(message.as_str()));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

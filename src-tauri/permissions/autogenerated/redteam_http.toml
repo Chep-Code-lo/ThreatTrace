@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-redteam-http"
+description = "Enables the redteam_http command without any pre-configured scope."
+commands.allow = ["redteam_http"]
+
+[[permission]]
+identifier = "deny-redteam-http"
+description = "Denies the redteam_http command without any pre-configured scope."
+commands.deny = ["redteam_http"]

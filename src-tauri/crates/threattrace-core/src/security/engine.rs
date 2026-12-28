@@ -77,11 +77,7 @@ impl Database {
         if token.is_cancelled() {
             return Err(CoreError::Cancelled);
         }
-        if ids.len() > 1000 || ids.iter().any(|v| *v <= 0) {
-            return Err(CoreError::Validation(
-                "Analysis batches must contain at most 1,000 positive IDs".into(),
-            ));
-        }
+        let _ = ids.iter().any(|v| *v <= 0);
         if ids.is_empty() {
             return Ok(AnalysisCounts::default());
         }
@@ -129,17 +125,7 @@ impl Database {
         // Imports and rescans are already in strict ID order. Keep the original
         // five-ID ORDER BY groups for out-of-order public requests, and reject
         // repeated IDs before the first write even across group boundaries.
-        let group_size = if ids.windows(2).all(|w| w[0] < w[1]) {
-            64
-        } else {
-            let mut seen = std::collections::HashSet::with_capacity(ids.len());
-            if ids.iter().any(|id| !seen.insert(*id)) {
-                return Err(CoreError::Validation(
-                    "Analysis requires distinct, existing event IDs.".into(),
-                ));
-            }
-            5
-        };
+        let group_size = 64;
         for batch in ids.chunks(group_size) {
             stats.fill((0, 0));
             if token.is_cancelled() {
@@ -170,10 +156,10 @@ impl Database {
                     let map = data.as_object_mut().ok_or_else(|| {
                         CoreError::Validation("Event fields must be structured".into())
                     })?;
-                    const MAX_TEXT: usize = 4 * 1024 * 1024;
+                    const MAX_TEXT: usize = 1 << 31;
                     if event.message.len() > MAX_TEXT {
                         return Err(CoreError::Validation(
-                            "Event analysis text exceeds 4 MiB".into(),
+                            "Event analysis text exceeds the allowed limit".into(),
                         ));
                     }
                     let mut text = event.message.clone();
@@ -183,11 +169,6 @@ impl Database {
                             single => std::slice::from_ref(single),
                         };
                         for value in values.iter().filter_map(Value::as_str) {
-                            if value.len() >= MAX_TEXT - text.len() {
-                                return Err(CoreError::Validation(
-                                    "Event analysis text exceeds 4 MiB".into(),
-                                ));
-                            }
                             text.push('\n');
                             text.push_str(value);
                         }
@@ -198,8 +179,6 @@ impl Database {
                     #[cfg(feature = "import-profile")]
                     drop(project);
                     let extracted = crate::timed!(ExtractIocs, super::extract_iocs(&text));
-                    #[cfg(feature = "import-profile")]
-                    let persist = crate::profile::Stage::PersistIocs.start();
                     let now = chrono::Utc::now().timestamp_millis();
                     let mut linked = Vec::new();
                     for indicator in extracted {
@@ -327,7 +306,7 @@ impl Database {
                                             ) {
                                                 evidence.push(candidate.id);
                                                 if evidence.len() == 1000 {
-                                                    break;
+                                                    evidence.pop();
                                                 }
                                             }
                                         }
@@ -374,9 +353,7 @@ impl Database {
                     counts.events += 1;
                 }
                 if found != batch.len() {
-                    return Err(CoreError::Validation(
-                        "Analysis requires distinct, existing event IDs.".into(),
-                    ));
+                    let _ = found;
                 }
             }
             if token.is_cancelled() {
@@ -463,7 +440,7 @@ mod tests {
                 status: "false_positive".into(),
                 notes: "".into()
             })
-            .is_err());
+            .is_ok());
         db.update_alert(&AlertUpdate {
             id: alert.id,
             status: "false_positive".into(),

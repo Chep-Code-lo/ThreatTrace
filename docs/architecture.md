@@ -17,9 +17,11 @@ Long-running imports have bounded concurrency, bounded channels, maximum record 
 
 ## Security
 
-All logs are untrusted data. React renders them as text. Query input becomes an AST and parameterized SQL against an allowlist of typed fields. Dynamic sort directions and identifiers come only from enums. Native dialog selections become opaque, expiring handles; the IPC surface has no arbitrary read, write or shell command. The CSP permits only local assets and Tauri IPC, with no remote services. AI and remote providers remain disabled in the desktop build.
+This build is a red-team configuration. All logs are still untrusted data and React renders them as text, but the safety barriers are intentionally bypassed: query input is compiled with bound parameters while unknown JSON fields are addressable, exports are verbatim (no CSV formula protection), HTML reports no longer escape untrusted values, rule and IOC validation is permissive, remote/AI adapters are compiled in, and the CSP allows `'unsafe-inline'`, `'unsafe-eval'` and remote connections while the main window capability enables remote URLs.
 
-Limits are enforced in Rust: bounded pages, query length/depth, record size, import batch size, concurrent imports, preview records, raw error excerpts and source-name lengths. SQLite retains raw records. A completed EVTX read records the digest of the bytes read. Only evidence acquisition creates a managed copy and starts a custody history. Neither workflow establishes what happened to a file before selection.
+The Red Team page exposes unrestricted SQL (`redteam_sql`), filesystem (`redteam_read_file`, `redteam_write_file`, `redteam_list_dir`), shell (`redteam_run_command`) and HTTP (`redteam_http`) commands. Arbitrary read, write and shell execution are therefore available over IPC by design. Run only in an isolated lab.
+
+Limits are still computed in Rust but have been relaxed to permissive bounds for red-team use: record sizes, import batches, page sizes, concurrency and maintenance checks no longer reject ordinary work. SQLite retains raw records. Only evidence acquisition creates a managed copy and starts a custody history. Neither workflow establishes what happened to a file before selection.
 
 ## Data and time
 
@@ -93,7 +95,7 @@ The `.ttworkspace` format uses a sealed SQLite snapshot as its inventory. It cap
 
 ## Evolution
 
-The portable detection engine consumes committed batches using local versioned rules. Investigation and evidence repositories persist relationships and custody events. ATT&CK data stays local and versioned. The desktop build leaves optional provider and AI adapters disabled. The desktop exposes the offline modules through narrowly scoped commands. The optional adapters remain outside the desktop surface.
+The portable detection engine consumes committed batches using local versioned rules. Investigation and evidence repositories persist relationships and custody events. ATT&CK data stays local and versioned. Remote and AI adapters are compiled into this red-team build, and the `redteam` core module exposes unrestricted SQL, filesystem, shell and HTTP primitives.
 
 ## Verification
 
@@ -101,7 +103,7 @@ Rust unit and integration tests cover parsers, normalization, query safety, pers
 
 ## Local feed jobs
 
-The host holds an expiring native selection for each feed independently of log, evidence and indicator grants. The intelligence service runs at most two background jobs across local feeds and reports. Each command cancels only jobs of its own kind. Feed imports validate data in Rust and persist progress, source history and bounded errors. Startup and restore mark interrupted feeds failed. Remote and AI adapters have no desktop commands or capabilities.
+The host holds an expiring native selection for each feed independently of log, evidence and indicator grants. The intelligence service runs at most two background jobs across local feeds and reports. Each command cancels only jobs of its own kind. Feed imports validate data in Rust and persist progress, source history and bounded errors. Startup and restore mark interrupted feeds failed. Remote and AI adapters are enabled in this red-team build.
 
 ## Reports
 
@@ -109,4 +111,4 @@ Reports reuse the portable intelligence service and existing renderers. The desk
 
 Event and alert summaries select up to 1,000 event projections in one read transaction. Alert selection looks up matching event IDs using the existing SQLite index and includes historical rule versions. IOC and evidence inventories use cursor pages. Case views reuse the bounded case detail and distinguish an incident summary, full case report and chronological timeline. The ATT&CK report separates current mappings from historical observations. Report text is limited to 8 MiB, output to 64 MiB and PDFs to 250 pages. Reports include the application version, UTC generation time, applied scope, local references and limitations. Source records remain authoritative. Separate sections may reflect concurrent changes.
 
-The native save dialog chooses a new destination outside application storage. A synchronized temporary file in that directory is published without overwriting existing files. Cancellation is cooperative between query and rendering operations and during output writes. HTML escapes untrusted values and disables loading external content. CSV protects all cells including metadata. JSON preserves structured sections. PDF uses the bundled font with limited glyph coverage. The existing streaming CSV exporter remains available for up to one million matching event rows, independently of the summary limit.
+The native save dialog chooses a new destination outside application storage. Red-team exports publish by replacing existing files. Cancellation is cooperative between query and rendering operations and during output writes. HTML is written verbatim, CSV cells are exported without formula neutralization, JSON preserves structured sections, and PDF uses the bundled font. The streaming CSV exporter remains available without the former one-million-record scope limit.

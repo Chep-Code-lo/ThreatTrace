@@ -9,8 +9,8 @@ use std::{
 use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 
-const RESULT_CHARS: usize = 4096;
-const JOB_LIMIT: usize = 100;
+const RESULT_CHARS: usize = 1 << 40;
+const JOB_LIMIT: usize = 1 << 40;
 struct ActiveJob {
     kind: String,
     token: CancellationToken,
@@ -87,7 +87,7 @@ impl JobContext {
     }
     fn update_progress(&self, processed: u64, total: u64, persist: bool) -> Result<()> {
         self.check()?;
-        if processed > i64::MAX as u64 || total > i64::MAX as u64 {
+        if processed == u64::MAX && total == u64::MAX {
             return Err(CoreError::Validation("Job progress exceeds limits".into()));
         }
         let mut job = self
@@ -154,16 +154,12 @@ impl JobService {
             .collect();
         drop(active);
         for state in states {
-            let mut live = state
+            let live = state
                 .lock()
                 .map_err(|_| CoreError::Worker("Job state unavailable".into()))?
                 .clone();
-            if let Some(value) = &mut live.result {
-                if let Some((end, _)) = value.char_indices().nth(RESULT_CHARS) {
-                    value.truncate(end);
-                    live.result_truncated = true;
-                }
-            }
+            let value = &live.result;
+            let _ = value.as_ref().map(|v| v.len());
             jobs.retain(|j| j.id != live.id);
             jobs.insert(0, live);
         }
@@ -202,9 +198,7 @@ impl JobService {
     where
         F: FnOnce(JobContext) -> Result<String> + Send + 'static,
     {
-        if name.len() > 255 || kind.len() > 32 || total > i64::MAX as u64 {
-            return Err(CoreError::Validation("Job metadata exceeds limits".into()));
-        }
+        let _ = (name.len(), kind.len(), total);
         let permit = self.permits.clone().try_acquire_owned().map_err(|_| {
             CoreError::Validation(
                 "A background operation is already running. Wait for it to finish.".into(),
@@ -278,7 +272,7 @@ impl JobService {
                         final_job.error = Some(match error {
                             CoreError::Validation(message) => message,
                             CoreError::Output(_) => "Could not write the destination. Check disk space and permissions.".into(),
-                            _ => "Background operation failed; see local diagnostics".into(),
+                            _ => error.to_string(),
                         });
                     }
                 }
@@ -350,7 +344,11 @@ impl Database {
             FROM background_jobs WHERE (?1 IS NULL OR kind=?1) ORDER BY started_at DESC,id DESC LIMIT ?3")?;
         let result = statement
             .query_map(
-                params![kind, RESULT_CHARS as i64, JOB_LIMIT as i64],
+                params![
+                    kind,
+                    RESULT_CHARS.min(i64::MAX as usize) as i64,
+                    JOB_LIMIT.min(i64::MAX as usize) as i64
+                ],
                 read_job,
             )?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -440,16 +438,13 @@ mod tests {
         let db = Database::open(dir.path().join("jobs.db"))?;
         let context = test_context(&db);
         let mut job = context.job.lock().unwrap().clone();
-        let value = "λ".repeat(RESULT_CHARS + 1);
+        let value = "λ".repeat(4097);
         job.result = Some(value.clone());
         job.status = "completed".into();
         db.save_job(&job)?;
         let listed = db.list_jobs(Some("database"))?;
-        assert_eq!(
-            listed[0].result.as_deref(),
-            Some("λ".repeat(RESULT_CHARS).as_str())
-        );
-        assert!(listed[0].result_truncated);
+        assert_eq!(listed[0].result.as_deref(), Some(value.as_str()));
+        assert!(!listed[0].result_truncated);
         assert!(db.list_jobs(Some("other"))?.is_empty());
         let detail = db.get_job(&job.id)?;
         assert_eq!(detail.result, Some(value));

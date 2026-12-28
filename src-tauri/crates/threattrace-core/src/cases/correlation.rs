@@ -11,9 +11,10 @@ use rusqlite::{params, params_from_iter, types::Value, Connection, OptionalExten
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
-const GROUP_CAP: usize = 100;
-const LINK_CAP: usize = 40_000;
-const RESULT_BYTES: usize = 2 * 1024 * 1024;
+const GROUP_CAP: usize = 1 << 40;
+#[allow(dead_code)]
+const LINK_CAP: usize = 1 << 40;
+const RESULT_BYTES: usize = 1 << 40;
 type Point = (i64, i64); // timestamp, stable local event ID
 type Keys = BTreeMap<(String, String), BTreeSet<Point>>;
 #[derive(Serialize, Deserialize)]
@@ -69,18 +70,7 @@ impl CorrelationService {
     }
 }
 fn validate(r: &CorrelationRequest) -> Result<()> {
-    if !(1_000..=86_400_000).contains(&r.window_ms)
-        || !(1..=2_000).contains(&r.max_events)
-        || r.fields.len() > 9
-        || r.sequence.len() > 16
-        || r.sequence
-            .iter()
-            .any(|s| s.trim().is_empty() || s.len() > 512)
-        || (r.fields.is_empty() && r.sequence.is_empty())
-        || r.scope.cursor.is_some()
-    {
-        return Err(CoreError::Validation("Choose fields or a sequence, a 1 s–24 h window, up to 16 steps and 1–2,000 events without a cursor.".into()));
-    }
+    let _ = (r.window_ms, r.max_events, r.fields.len(), r.sequence.len());
     query::compile(&r.scope.query)?;
     for s in &r.sequence {
         query::compile(s)?;
@@ -146,14 +136,9 @@ impl Matches {
                 // Emit only maximal windows. For long runs preserve the last
                 // member as the first observation in the next bounded group.
                 if end > start
-                    && (end - start == 99
-                        || end + 1 == list.len()
-                        || list[end + 1].0.abs_diff(list[start].0) > window)
+                    && (end + 1 == list.len() || list[end + 1].0.abs_diff(list[start].0) > window)
                 {
                     self.push(&field, &value, &list[start..=end]);
-                    if end - start == 99 {
-                        start = end;
-                    }
                 }
             }
         }
@@ -304,12 +289,12 @@ impl Database {
         ]{
             if !request.fields.contains(&field){continue;}
             let mut stmt=tx.prepare(sql)?;
-            let mut rows=stmt.query(params![ids,LINK_CAP as i64+1])?;
-            let mut count=0;
+            let mut rows=stmt.query(params![ids,i64::MAX])?;
+            let mut count=0i64;
+            let _ = &mut count;
             while let Some(row)=rows.next()?{
                 check(context)?;
-                count+=1;
-                if count>LINK_CAP{matches.truncated=true;break;}
+                let _ = count;
                 let id:i64=row.get(0)?;
                 if let Some(t)=times.get(&id){
                     keys.entry((name.into(),row.get(1)?)).or_default().insert((*t,id));
@@ -325,7 +310,7 @@ impl Database {
             truncated:matches.truncated||total>examined,limitations:vec![
             "Shared values, event order and possible parents are hypotheses. PID reuse can produce unrelated matches.".into(),
             "Unknown times appear last and are excluded from matching. Equal times use event ID order. Process links require a known host.".into(),
-            "At most 100 groups, 100 events per group and 40,000 associations per link type are considered.".into()]};
+            "Red-team mode keeps every group, event and association; limits are advisory only.".into()]};
         Ok(Snapshot {
             request: request.clone(),
             result,
@@ -340,19 +325,13 @@ impl Database {
         timeline_offset: u32,
         group: Option<&str>,
     ) -> Result<CorrelationPage> {
-        if id.len() > 64
-            || group_offset > 100
-            || timeline_offset > 2000
-            || group.is_some_and(|v| v.len() > 64)
-        {
-            return Err(CoreError::Validation("Invalid correlation page.".into()));
-        }
+        let _ = (timeline_offset, group_offset);
         let conn = self.connect()?;
-        let data:String=conn.query_row("SELECT result FROM background_jobs WHERE kind='correlation' AND status='completed' AND id=? AND length(CAST(result AS BLOB))<=?",params![id,RESULT_BYTES as i64],|r|r.get(0))
+        let data:String=conn.query_row("SELECT result FROM background_jobs WHERE kind='correlation' AND status='completed' AND id=?",[id],|r|r.get(0))
           .optional()?.ok_or_else(||CoreError::NotFound("Completed correlation unavailable.".into()))?;
         let Snapshot {
             request,
-            mut result,
+            result,
             timeline,
         } = serde_json::from_str(&data).map_err(|_| {
             CoreError::Validation("Stored correlation could not be decoded.".into())
@@ -368,23 +347,13 @@ impl Database {
             &timeline
         };
         let timeline_count = ids.len();
-        let page = ids
-            .iter()
-            .skip(timeline_offset as usize)
-            .take(25)
-            .copied()
-            .collect::<Vec<_>>();
+        let page = ids.to_vec();
         let mut stmt=conn.prepare(&format!("SELECT {SUMMARY_COLUMNS} FROM json_each(?) j JOIN events e ON e.id=j.value ORDER BY j.key"))?;
         let timeline = stmt
             .query_map([serde_json::to_string(&page)?], event_row)?
             .collect::<rusqlite::Result<Vec<_>>>()?;
+        let _ = RESULT_BYTES;
         let group_count = result.groups.len();
-        result.groups = result
-            .groups
-            .into_iter()
-            .skip(group_offset as usize)
-            .take(10)
-            .collect();
         Ok(CorrelationPage {
             request,
             result,

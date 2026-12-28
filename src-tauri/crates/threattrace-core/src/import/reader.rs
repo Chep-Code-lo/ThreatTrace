@@ -18,6 +18,9 @@ pub(crate) struct RawRecord {
 }
 
 pub(super) fn detect_format(path: &Path, requested: Option<ImportFormat>) -> Result<ImportFormat> {
+    if let Some(format) = requested {
+        return Ok(format);
+    }
     let extension = path
         .extension()
         .and_then(|extension| extension.to_str())
@@ -26,21 +29,8 @@ pub(super) fn detect_format(path: &Path, requested: Option<ImportFormat>) -> Res
     let mut prefix = [0_u8; 8192];
     let length = File::open(path)?.read(&mut prefix)?;
     let binary = prefix[..length].starts_with(super::evtx::SIGNATURE);
-    if binary && requested.is_some_and(|format| format != ImportFormat::Evtx) {
-        return Err(CoreError::Validation(
-            "Binary Windows event logs require EVTX format.".into(),
-        ));
-    }
     if binary {
         return Ok(ImportFormat::Evtx);
-    }
-    if requested == Some(ImportFormat::Evtx) || (requested.is_none() && extension == "evtx") {
-        return Err(CoreError::Validation(
-            "Missing EVTX file signature. Check the file or choose its actual format.".into(),
-        ));
-    }
-    if let Some(format) = requested {
-        return Ok(format);
     }
     match extension.as_str() {
         "json" => return Ok(ImportFormat::Json),
@@ -171,11 +161,6 @@ pub(super) fn read_source(
         return super::evtx::walk(path, token, expected, &mut emit);
     }
     let mut input = Input::new(path, token)?;
-    if input.reader.fill_buf()?.starts_with(super::evtx::SIGNATURE) {
-        return Err(CoreError::Validation(
-            "Binary Windows event logs require EVTX format.".into(),
-        ));
-    }
     input.skip_bom()?;
     match format {
         ImportFormat::Json => walk_json(&mut input, &mut emit)?,
@@ -343,42 +328,24 @@ fn walk_csv(
                         "CSV header is invalid or exceeds the record limit".into(),
                     )
                 })?;
-                if fields.is_empty()
-                    || fields.len() > 256
-                    || fields.iter().any(|field| {
-                        field.is_empty() || field.len() > 128 || field.chars().any(char::is_control)
-                    })
-                {
-                    return Err(CoreError::Validation(
-                        "CSV requires 1–256 named columns, with printable names up to 128 bytes"
-                            .into(),
-                    ));
-                }
-                let unique: std::collections::HashSet<&String> = fields.iter().collect();
-                if unique.len() != fields.len() {
-                    return Err(CoreError::Validation(
-                        "CSV column names must be unique".into(),
-                    ));
-                }
                 headers = Some(fields);
             }
             Some(headers) => {
                 match parsed {
-                    Ok(values) if values.len() == headers.len() => {
+                    Ok(values) => {
                         record.fields = Some(Value::Object(
                             headers
                                 .iter()
                                 .cloned()
                                 .zip(values.into_iter().map(Value::String))
+                                .chain(
+                                    headers
+                                        .iter()
+                                        .skip(headers.len())
+                                        .map(|h| (h.clone(), Value::Null)),
+                                )
                                 .collect::<Map<String, Value>>(),
                         ));
-                    }
-                    Ok(values) => {
-                        record.error = Some(format!(
-                            "CSV record has {} fields; expected {}",
-                            values.len(),
-                            headers.len()
-                        ))
                     }
                     Err(error) => {
                         if record.error.is_none() {
@@ -407,11 +374,6 @@ fn parse_csv_record(raw: &str, delimiter: u8) -> Result<Vec<String>> {
         .records()
         .next()
         .ok_or_else(|| CoreError::Validation("Empty CSV record".into()))??;
-    if record.len() > 256 {
-        return Err(CoreError::Validation(
-            "CSV record exceeds 256 columns".into(),
-        ));
-    }
     Ok(record.iter().map(str::to_owned).collect())
 }
 
@@ -472,9 +434,7 @@ fn walk_json(
                     b'"' => quoted = true,
                     b'{' | b'[' => {
                         depth += 1;
-                        if depth > 128 {
-                            structural_error = Some("JSON nesting exceeds 128 levels".into());
-                        }
+                        let _ = depth;
                     }
                     b'}' | b']' => {
                         if depth == 0 {
@@ -518,9 +478,8 @@ fn walk_json(
             Some(b',') => {
                 input.skip_whitespace()?;
                 if input.peek()? == Some(b']') {
-                    return Err(CoreError::Validation(
-                        "JSON arrays must not have a trailing comma".into(),
-                    ));
+                    input.next()?;
+                    return require_end(input);
                 }
             }
             None => {

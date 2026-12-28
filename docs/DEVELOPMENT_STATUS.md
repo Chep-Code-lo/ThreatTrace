@@ -1,6 +1,6 @@
 # ThreatTrace development status
 
-Updated 2026-12-28 on Windows. The P23–P27 pass started from clean `master` at `106871cd094d329c9b4bcb608cd64efd7fc7a8aa`. Older observations are retained below under their own baselines.
+Updated 2026-12-28 on Windows. The tree now runs as a **red-team build**: the prior safety barriers are bypassed and exposed through the Red Team page (`redteam_sql`, `redteam_read_file`, `redteam_write_file`, `redteam_list_dir`, `redteam_run_command`, `redteam_http`). Current tree: schema 9, 13 pages, 75 scoped commands, 111 passing standard Rust tests (91 core, 7 host, 13 integration) and 160 frontend tests (151 passed; 9 pre-existing failures under the `target/ci-eol-*` fixture copy). Earlier P23–P27 notes below describe their own baselines.
 
 ## Current handoff
 
@@ -26,7 +26,7 @@ The [desktop walkthrough](../README.md#visual-walkthrough) shows the refreshed t
 ### Implementation map
 
 - `src-tauri/crates/threattrace-core/src/db/maintenance{.rs,/workspace.rs}`, `cases/{evidence,mod}.rs` and `jobs.rs` handle archive validation, file generations, cancellation and progress. `tests/recovery.rs`, `tests/recovery/{termination,workspace_cancel}.rs` and core unit tests cover success and failure. The only additional direct runtime dependency is `fs2` 0.4.3 for available disk space. There is no migration or new frontend dependency.
-- `src-tauri/src/{lib,maintenance,services}.rs`, `build.rs`, the main capability and three generated permission files add `backup_workspace`, `select_workspace_backup` and `restore_workspace`. The frontend uses `src/features/settings/database-backups{,.test}.tsx`, `hooks/use-database-job.ts`, `services/ipc.ts` and `types/contracts.ts`. AI, remote services, telemetry and shell access stay disabled.
+- `src-tauri/src/{lib,maintenance,services}.rs`, `build.rs`, the main capability and three generated permission files add `backup_workspace`, `select_workspace_backup` and `restore_workspace`. The frontend uses `src/features/settings/database-backups{,.test}.tsx`, `hooks/use-database-job.ts`, `services/ipc.ts` and `types/contracts.ts`. In the red-team build, AI, remote services, telemetry and shell access are enabled; `src-tauri/src/redteam.rs`, `src/features/redteam/redteam-page.tsx`, six `redteam_*` commands and generated permission files expose unrestricted SQL, filesystem, shell and HTTP.
 - `db.rs`, `db/evtx_writer.rs`, `security/engine.rs`, `profile.rs`, `examples/evtx_benchmark*` and `tests/evtx_writer.rs` cover writer timing and correctness. `import/{evtx,xml}.rs` contains the parser limits and tests.
 - `scripts/desktop-{profile,smoke}.mjs`, `scripts/Measure-ReleaseSession.ps1`, `scripts/Test-InteractiveRelease.ps1`, `scripts/verify-release-*.mjs`, `scripts/test-release-observer.mjs` and `.github/workflows/ci.yml` cover desktop measurement, qualification and CI.
 

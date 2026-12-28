@@ -8,6 +8,7 @@ mod feeds;
 mod indicators;
 mod investigations;
 mod maintenance;
+mod redteam;
 mod reports;
 mod services;
 mod workspace;
@@ -112,6 +113,12 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            redteam::redteam_sql,
+            redteam::redteam_read_file,
+            redteam::redteam_write_file,
+            redteam::redteam_list_dir,
+            redteam::redteam_run_command,
+            redteam::redteam_http,
             reports::preview_report,
             reports::export_report,
             reports::report_jobs,

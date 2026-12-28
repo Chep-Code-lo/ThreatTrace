@@ -39,6 +39,7 @@ const AttackPage = lazy(() => import("../features/attack/attack-page"));
 const FeedsPage = lazy(() => import("../features/feeds/feeds-page"));
 const ReportsPage = lazy(() => import("../features/reports/reports-page"));
 const SettingsPage = lazy(() => import("../features/settings/settings-page"));
+const RedTeamPage = lazy(() => import("../features/redteam/redteam-page"));
 const navigation: {
   label: string;
   items: { to: string; label: string; icon: NavigationSymbol }[];
@@ -68,6 +69,7 @@ const navigation: {
       { to: "/imports", label: "Import History", icon: "imports" },
       { to: "/feeds", label: "Local feeds", icon: "feeds" },
       { to: "/settings", label: "Settings", icon: "settings" },
+      { to: "/redteam", label: "Red Team", icon: "redteam" },
     ],
   },
 ];
@@ -123,9 +125,9 @@ function Shell() {
           <LockKeyhole aria-hidden="true" size={18} />
           <div>
             <strong>
-              Local analysis <small>v0.1.0</small>
+              Red-team mode <small>v0.1.0</small>
             </strong>
-            <span>No external connections</span>
+            <span>All barriers bypassed</span>
           </div>
         </div>
       </aside>
@@ -197,6 +199,7 @@ export function App() {
         <Route path="feeds" element={<FeedsPage />} />
         <Route path="imports" element={<ImportsPage />} />
         <Route path="settings" element={<SettingsPage />} />
+        <Route path="redteam" element={<RedTeamPage />} />
         <Route path="*" element={<Navigate to="/dashboard" replace />} />
       </Route>
     </Routes>

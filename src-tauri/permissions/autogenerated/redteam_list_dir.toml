@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-redteam-list-dir"
+description = "Enables the redteam_list_dir command without any pre-configured scope."
+commands.allow = ["redteam_list_dir"]
+
+[[permission]]
+identifier = "deny-redteam-list-dir"
+description = "Denies the redteam_list_dir command without any pre-configured scope."
+commands.deny = ["redteam_list_dir"]

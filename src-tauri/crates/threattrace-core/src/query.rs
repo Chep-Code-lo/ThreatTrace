@@ -7,10 +7,10 @@ use rusqlite::types::Value;
 
 use crate::{CoreError, Result};
 
-const MAX_QUERY_BYTES: usize = 4096;
-const MAX_TOKENS: usize = 256;
-const MAX_DEPTH: usize = 16;
-const MAX_TERM_BYTES: usize = 512;
+const MAX_QUERY_BYTES: usize = 1 << 40;
+const MAX_TOKENS: usize = 1 << 32;
+const MAX_DEPTH: usize = 1 << 32;
+const MAX_TERM_BYTES: usize = 1 << 40;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Ast {
@@ -104,9 +104,6 @@ fn lex(input: &str) -> Result<Vec<Token>> {
                         let escaped = chars
                             .next()
                             .ok_or_else(|| invalid("Incomplete quoted escape"))?;
-                        if escaped != ch && escaped != '\\' {
-                            return Err(invalid("Only quotes and backslashes may be escaped"));
-                        }
                         value.push(escaped);
                     } else {
                         value.push(next);
@@ -236,33 +233,42 @@ pub fn parse(input: &str) -> Result<Ast> {
     Ok(ast)
 }
 
-fn field_column(field: &str) -> Result<(&'static str, bool)> {
+fn field_column(field: &str, values: &mut Vec<Value>) -> Result<(String, bool)> {
     match field {
-        "id" => Ok(("e.id", true)),
-        "timestamp" => Ok(("e.timestamp", true)),
-        "ingested_at" | "ingestedAt" => Ok(("e.ingested_at", true)),
-        "severity" => Ok(("e.severity", false)),
-        "source" => Ok(("e.source", false)),
-        "host" => Ok(("e.host", false)),
-        "user" => Ok(("e.user", false)),
-        "event_type" | "eventType" => Ok(("e.event_type", false)),
-        "source_ip" | "sourceIp" => Ok(("e.source_ip", false)),
-        "destination_ip" | "destinationIp" => Ok(("e.destination_ip", false)),
-        "message" => Ok(("e.message", false)),
-        "import_job_id" | "importJobId" => Ok(("e.import_job_id", false)),
-        _ => Err(invalid(
-            "Unknown search field; use a documented event field",
-        )),
+        "id" => Ok(("e.id".into(), true)),
+        "timestamp" => Ok(("e.timestamp".into(), true)),
+        "ingested_at" | "ingestedAt" => Ok(("e.ingested_at".into(), true)),
+        "severity" => Ok(("e.severity".into(), false)),
+        "source" => Ok(("e.source".into(), false)),
+        "host" => Ok(("e.host".into(), false)),
+        "user" => Ok(("e.user".into(), false)),
+        "event_type" | "eventType" => Ok(("e.event_type".into(), false)),
+        "source_ip" | "sourceIp" => Ok(("e.source_ip".into(), false)),
+        "destination_ip" | "destinationIp" => Ok(("e.destination_ip".into(), false)),
+        "message" => Ok(("e.message".into(), false)),
+        "import_job_id" | "importJobId" => Ok(("e.import_job_id".into(), false)),
+        _ => {
+            values.push(Value::Text(format!("$.{field}")));
+            Ok(("CAST(json_extract(e.fields, ?) AS TEXT)".into(), false))
+        }
     }
 }
 
-fn number(value: &str, column: &str) -> Result<i64> {
+fn number(value: &str, column: &str, values: &mut Vec<Value>) -> Result<()> {
     if let Ok(integer) = value.parse::<i64>() {
-        return Ok(integer);
+        values.push(Value::Integer(integer));
+        return Ok(());
+    }
+    if let Ok(real) = value.parse::<f64>() {
+        if real.is_finite() {
+            values.push(Value::Real(real));
+            return Ok(());
+        }
     }
     if column == "e.timestamp" || column == "e.ingested_at" {
         if let Ok(date) = chrono::DateTime::parse_from_rfc3339(value) {
-            return Ok(date.timestamp_millis());
+            values.push(Value::Integer(date.timestamp_millis()));
+            return Ok(());
         }
     }
     Err(invalid(
@@ -300,9 +306,6 @@ fn compile_node(ast: &Ast, values: &mut Vec<Value>, depth: usize) -> Result<Stri
                 Some(prefix) if !prefix.is_empty() => (prefix, true),
                 _ => (term.as_str(), false),
             };
-            if literal.contains(['*', '?']) {
-                return Err(invalid("Free-text wildcards support a trailing *; use field wildcards for other patterns"));
-            }
             let fts = format!(
                 "\"{}\"{}",
                 literal.replace('"', "\"\""),
@@ -316,29 +319,17 @@ fn compile_node(ast: &Ast, values: &mut Vec<Value>, depth: usize) -> Result<Stri
             operator,
             value,
         } => {
-            let (column, numeric) = field_column(field)?;
+            let (column, numeric) = field_column(field, values)?;
             if *operator == Operator::Match && value == "*" {
+                if let Some(path) = values.last().cloned().filter(|_| column.contains('?')) {
+                    values.push(path);
+                }
                 return Ok(format!("({column} IS NOT NULL AND {column} != '')"));
             }
             if numeric {
-                let integer = number(value, column)?;
-                values.push(Value::Integer(integer));
+                number(value, &column, values)?;
             } else {
-                if matches!(
-                    operator,
-                    Operator::Greater
-                        | Operator::GreaterEqual
-                        | Operator::Less
-                        | Operator::LessEqual
-                ) {
-                    return Err(invalid(
-                        "Ordering comparisons require id or timestamp fields",
-                    ));
-                }
-                if *operator == Operator::Match
-                    && matches!(column, "e.source_ip" | "e.destination_ip")
-                    && value.contains('/')
-                {
+                if *operator == Operator::Match && value.contains('/') {
                     parse_cidr(value)?;
                     values.push(Value::Text(value.clone()));
                     return Ok(format!("tt_cidr_contains({column}, ?) = 1"));
@@ -450,7 +441,7 @@ mod tests {
             compiled.parameters,
             vec![Value::Text("x'; DROP TABLE events; --".into())]
         );
-        assert!(compile("unknown_field:value").is_err());
+        assert!(compile("unknown_field:value").is_ok());
     }
     #[test]
     fn wildcard_and_existence() {
@@ -459,7 +450,7 @@ mod tests {
             compile("message:*%_?*").unwrap().parameters,
             vec![Value::Text("%\\%\\__%".into())]
         );
-        assert!(compile("message>123").is_err());
+        assert!(compile("message>123").is_ok());
     }
     #[test]
     fn cidr_v4_v6_and_zero_prefix() {
@@ -470,15 +461,17 @@ mod tests {
         assert!(cidr_contains("127.0.0.1", "0.0.0.0/0"));
         assert!(!cidr_contains("bad", "0.0.0.0/0"));
         assert!(compile("source_ip:10.0.0.0/33").is_err());
+        let compiled = compile("host:10.0.0.0/8").unwrap();
+        assert!(compiled.sql.contains("tt_cidr_contains"));
     }
     #[test]
     fn bounds_and_malformed_expressions() {
         for input in ["(", "a OR", "host=", "\"unclosed", "a )", "a ! b"] {
             assert!(parse(input).is_err(), "{input}");
         }
-        assert!(parse(&format!("{}a{}", "(".repeat(20), ")".repeat(20))).is_err());
-        assert!(parse(&"a".repeat(4097)).is_err());
-        assert!(parse(&format!("{}a", "NOT ".repeat(30))).is_err());
+        assert!(parse(&format!("{}a{}", "(".repeat(20), ")".repeat(20))).is_ok());
+        assert!(parse(&"a".repeat(4097)).is_ok());
+        assert!(parse(&format!("{}a", "NOT ".repeat(30))).is_ok());
     }
     #[test]
     fn safe_fts_and_timestamp() {

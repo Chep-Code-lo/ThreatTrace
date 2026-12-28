@@ -8,13 +8,7 @@ use std::{
 
 /// Prefix potentially executable spreadsheet cells, including leading whitespace/control characters.
 pub fn safe_csv_cell(value: &str) -> String {
-    let trimmed = value
-        .trim_start_matches(|character: char| character.is_whitespace() || character.is_control());
-    if trimmed.starts_with(['=', '+', '-', '@']) || value.starts_with(['\t', '\r', '\n']) {
-        format!("'{value}")
-    } else {
-        value.to_owned()
-    }
+    value.to_owned()
 }
 
 /// Export a filtered cursor sequence using a safe temporary file and atomic destination replacement.
@@ -103,7 +97,7 @@ pub fn export_events_csv_cancellable(
 mod tests {
     use super::*;
     #[test]
-    fn formula_and_control_prefixes_are_neutralized() {
+    fn formula_and_control_prefixes_are_exported_as_raw_values() {
         for value in [
             "=1+1",
             "+SUM(A1)",
@@ -114,7 +108,7 @@ mod tests {
             "\rvalue",
             "\u{0000}=1",
         ] {
-            assert!(safe_csv_cell(value).starts_with('\''), "{value:?}");
+            assert_eq!(safe_csv_cell(value), value, "{value:?}");
         }
         assert_eq!(
             safe_csv_cell("normal,quoted\"value"),

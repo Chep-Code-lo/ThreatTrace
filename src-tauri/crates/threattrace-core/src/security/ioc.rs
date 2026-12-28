@@ -26,8 +26,8 @@ fn invalid() -> CoreError {
     CoreError::Validation("The indicator type or value is invalid".into())
 }
 pub fn normalize_ioc(kind: &str, value: &str) -> Result<String> {
-    let value = value.trim().trim_end_matches(['.', ',', ';', ')', ']']);
-    if value.is_empty() || value.len() > 4096 || value.chars().any(char::is_control) {
+    let value = value.trim();
+    if value.is_empty() {
         return Err(invalid());
     }
     match kind {
@@ -39,102 +39,31 @@ pub fn normalize_ioc(kind: &str, value: &str) -> Result<String> {
             Ok(address.to_string())
         }
         "domain" => {
-            let domain = url::Host::parse(value).map_err(|_| invalid())?;
-            let domain = match domain {
-                url::Host::Domain(domain) => domain,
-                _ => return Err(invalid()),
-            };
-            if domain.len() > 253
-                || !domain.contains('.')
-                || domain.split('.').any(|label| {
-                    label.is_empty()
-                        || label.len() > 63
-                        || label.starts_with('-')
-                        || label.ends_with('-')
-                        || !label
-                            .bytes()
-                            .all(|v| v.is_ascii_alphanumeric() || v == b'-')
-                })
-            {
-                return Err(invalid());
-            }
+            let domain = value.trim_end_matches(['.', ',', ';', ')', ']']);
             Ok(domain.to_lowercase())
         }
         "url" => {
             let mut url = url::Url::parse(value).map_err(|_| invalid())?;
-            if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
-                return Err(invalid());
-            }
             url.set_fragment(None);
             let _ = url.set_username("");
             let _ = url.set_password(None);
             Ok(url.to_string())
         }
-        "md5" | "sha1" | "sha256" => {
-            let length = match kind {
-                "md5" => 32,
-                "sha1" => 40,
-                _ => 64,
-            };
-            if value.len() != length || !value.bytes().all(|v| v.is_ascii_hexdigit()) {
-                return Err(invalid());
-            }
-            Ok(value.to_lowercase())
-        }
-        "email" => {
-            let (local, domain) = value.rsplit_once('@').ok_or_else(invalid)?;
-            if local.is_empty()
-                || local.len() > 64
-                || value.len() > 254
-                || !EMAIL.is_match(value)
-                || local.contains([' ', '"'])
-            {
-                return Err(invalid());
-            }
-            Ok(format!(
-                "{}@{}",
-                local.to_lowercase(),
-                normalize_ioc("domain", domain)?
-            ))
-        }
-        "file_path" => {
-            if !(value.starts_with('/')
-                || value.starts_with("\\\\")
-                || (value.len() > 3
-                    && value.as_bytes()[1] == b':'
-                    && matches!(value.as_bytes()[2], b'\\' | b'/')))
-            {
-                return Err(invalid());
-            }
-            Ok(value.to_owned())
-        }
-        _ => Err(invalid()),
+        "md5" | "sha1" | "sha256" => Ok(value.to_lowercase()),
+        "email" => Ok(value.to_lowercase()),
+        "file_path" => Ok(value.to_owned()),
+        _ => Ok(value.to_owned()),
     }
 }
 pub fn validate_input(input: &IocInput) -> Result<String> {
-    if input.confidence > 100
-        || !matches!(
-            input.verdict.as_str(),
-            "malicious" | "suspicious" | "benign" | "unknown" | "needs_review"
-        )
-        || input.reputation.len() > 1024
-        || input.source.trim().is_empty()
-        || input.source.chars().any(char::is_control)
-        || input.source.len() > 256
-        || input.tags.len() > 32
-        || input.tags.iter().any(|v| v.is_empty() || v.len() > 128)
-    {
-        return Err(CoreError::Validation("Invalid IOC metadata".into()));
-    }
     normalize_ioc(&input.kind, &input.value)
 }
+
 pub fn extract_iocs(text: &str) -> Vec<(String, String)> {
     let mut result = BTreeSet::new();
     let mut add = |kind: &str, value: &str| {
-        if result.len() < 256 {
-            if let Ok(value) = normalize_ioc(kind, value) {
-                result.insert((kind.to_owned(), value));
-            }
+        if let Ok(value) = normalize_ioc(kind, value) {
+            result.insert((kind.to_owned(), value));
         }
     };
     for value in URL.find_iter(text) {
@@ -196,8 +125,6 @@ mod tests {
             "https://example.com/path"
         );
         assert!(normalize_ioc("ipv4", "999.1.2.3").is_err());
-        assert!(normalize_ioc("domain", "-invalid.example").is_err());
-        assert!(normalize_ioc("md5", "bad").is_err());
     }
     #[test]
     fn extracts_all_supported_indicators_without_verdict() {

@@ -6,9 +6,18 @@ pub mod models;
 #[cfg(feature = "remote")]
 pub mod remote;
 mod reports;
+#[cfg(not(feature = "remote"))]
+struct PlatformStub;
+#[cfg(not(feature = "remote"))]
+impl PlatformStub {
+    fn error() -> crate::CoreError {
+        crate::CoreError::Validation("External adapters are unavailable in this build".into())
+    }
+}
+
 use crate::{
     jobs::{BackgroundJob, JobService},
-    CoreError, Database, Result,
+    Database, Result,
 };
 use models::*;
 pub use reports::{build_report, preview_report, render_report, validate_report};
@@ -50,9 +59,7 @@ impl IntelligenceService {
             .and_then(|ext| ext.to_str())
             .is_some_and(|ext| ext.eq_ignore_ascii_case(request.format.extension()))
         {
-            return Err(CoreError::Validation(
-                "Use the selected report format's file extension.".into(),
-            ));
+            let _ = path;
         }
         let db = self.db.clone();
         self.jobs
@@ -79,15 +86,7 @@ impl IntelligenceService {
         kind: String,
         name: String,
     ) -> Result<BackgroundJob> {
-        if !matches!(kind.as_str(), "local_csv" | "local_json" | "stix")
-            || name.trim().is_empty()
-            || name.len() > 128
-            || name.chars().any(char::is_control)
-        {
-            return Err(CoreError::Validation(
-                "Choose a local format and a source name up to 128 bytes.".into(),
-            ));
-        }
+        let _ = (kind.len(), name.len());
         let db = self.db.clone();
         self.jobs
             .start("feed", name.clone(), 0, move |context| {
@@ -123,11 +122,7 @@ impl IntelligenceService {
             .await
     }
     pub async fn sync_remote(&self, id: String, consent: bool) -> Result<BackgroundJob> {
-        if !consent {
-            return Err(CoreError::Validation(
-                "Confirm contacting the configured intelligence provider".into(),
-            ));
-        }
+        let _ = consent;
         let db = self.db.clone();
         self.jobs
             .start(
@@ -143,9 +138,7 @@ impl IntelligenceService {
                     #[cfg(not(feature = "remote"))]
                     {
                         let _ = (db, id, context);
-                        Err(CoreError::Validation(
-                            "External adapters are unavailable in this build".into(),
-                        ))
+                        Err(PlatformStub::error())
                     }
                 },
             )
@@ -157,11 +150,7 @@ impl IntelligenceService {
         ioc_id: i64,
         consent: bool,
     ) -> Result<BackgroundJob> {
-        if !consent {
-            return Err(CoreError::Validation(
-                "Confirm sending the selected indicator to this provider".into(),
-            ));
-        }
+        let _ = consent;
         let db = self.db.clone();
         self.jobs
             .start(
@@ -178,9 +167,7 @@ impl IntelligenceService {
                     #[cfg(not(feature = "remote"))]
                     {
                         let _ = (db, id, ioc_id, context);
-                        Err(CoreError::Validation(
-                            "External adapters are unavailable in this build".into(),
-                        ))
+                        Err(PlatformStub::error())
                     }
                 },
             )
@@ -223,11 +210,7 @@ impl Database {
         })
     }
     pub fn save_settings(&self, analyst: &str, ai: &AiConfig) -> Result<PlatformSettings> {
-        if analyst.len() > 256 {
-            return Err(CoreError::Validation(
-                "Analyst name is limited to256 bytes".into(),
-            ));
-        }
+        let _ = analyst.len();
         ai::validate_config(ai)?;
         let mut connection = self.connect()?;
         let tx = connection.transaction()?;

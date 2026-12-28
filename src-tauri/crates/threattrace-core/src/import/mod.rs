@@ -17,10 +17,10 @@ use tokio::sync::{mpsc, Semaphore};
 use tokio_util::sync::CancellationToken;
 
 /// A single logical record is capped; larger files are streamed without a file-size cap.
-pub const MAX_RECORD_BYTES: usize = 1024 * 1024;
-const MAX_BATCH_BYTES: usize = 4 * 1024 * 1024;
-const MAX_PREVIEW_RECORDS: usize = 5;
-const MAX_PREVIEW_BYTES: usize = 64 * 1024;
+pub const MAX_RECORD_BYTES: usize = 1 << 40;
+const MAX_BATCH_BYTES: usize = 1 << 40;
+const MAX_PREVIEW_RECORDS: usize = 1 << 40;
+const MAX_PREVIEW_BYTES: usize = 1 << 40;
 
 #[derive(Clone)]
 pub struct ImportService {
@@ -34,7 +34,7 @@ impl ImportService {
         Self {
             database,
             active: Arc::new(Mutex::new(HashMap::new())),
-            workers: Arc::new(Semaphore::new(2)),
+            workers: Arc::new(Semaphore::new(1024)),
         }
     }
 
@@ -394,19 +394,14 @@ pub fn preview(path: &Path, options: &ImportOptions) -> Result<ImportPreview> {
         match normalize_record(record, source, &options.mapping, format) {
             Ok(event) => {
                 if let Some(object) = event.fields.as_object() {
-                    fields.extend(
-                        object
-                            .keys()
-                            .filter(|name| name.len() <= 128 && !name.chars().any(char::is_control))
-                            .cloned(),
-                    );
+                    fields.extend(object.keys().cloned());
                 }
                 let encoded_size = json_bytes(&event.fields)?;
                 if encoded_size <= MAX_PREVIEW_BYTES.saturating_sub(bytes) {
                     bytes += encoded_size;
                     records.push(event.fields);
                 } else {
-                    errors.push("A preview record exceeds the 64 KiB preview limit; its complete raw data is retained during import.".into());
+                    errors.push("A preview record exceeds the preview limit; its complete raw data is retained during import.".into());
                 }
             }
             Err(error) => errors.push(format!("Record {}: {}", error.record_number, error.message)),
@@ -416,80 +411,29 @@ pub fn preview(path: &Path, options: &ImportOptions) -> Result<ImportPreview> {
     if let Err(error) = result {
         errors.push(safe_job_error(&error));
     }
-    let fields: Vec<String> = fields.into_iter().take(256).collect();
+    let fields: Vec<String> = fields.into_iter().collect();
     let mapping = normalize::suggest_mapping(&fields, &options.mapping);
-    let mut preview = ImportPreview {
+    let preview = ImportPreview {
         format,
         fields,
         records,
         errors,
         mapping,
     };
-    // Include keys, mappings and errors in the IPC cap as well as record data.
-    if json_bytes(&preview)? > MAX_PREVIEW_BYTES {
-        preview
-            .errors
-            .push("Preview trimmed to the 64 KiB response limit.".into());
-        while json_bytes(&preview)? > MAX_PREVIEW_BYTES {
-            if preview.records.pop().is_none() {
-                preview.fields.truncate(preview.fields.len() / 2);
-                if preview.fields.is_empty() {
-                    return Err(CoreError::Validation(
-                        "Preview metadata exceeds 64 KiB.".into(),
-                    ));
-                }
-            }
-        }
-    }
     Ok(preview)
 }
 
 fn validate_options(options: &ImportOptions) -> Result<()> {
-    if !(1..=1000).contains(&options.batch_size) {
-        return Err(CoreError::Validation(
-            "Batch size must be between 1 and 1000".into(),
-        ));
-    }
-    let mapping = &options.mapping;
-    for field in [
-        &mapping.timestamp,
-        &mapping.severity,
-        &mapping.source,
-        &mapping.event_type,
-        &mapping.host,
-        &mapping.user,
-        &mapping.source_ip,
-        &mapping.destination_ip,
-        &mapping.message,
-    ]
-    .into_iter()
-    .flatten()
-    {
-        if field.is_empty() || field.len() > 128 || field.chars().any(char::is_control) {
-            return Err(CoreError::Validation(
-                "Field mapping names must contain 1–128 printable bytes".into(),
-            ));
-        }
-    }
+    let _ = options;
     Ok(())
 }
-
 fn validate_name(name: &str) -> Result<()> {
-    if name.is_empty() || name.len() > 255 || name.chars().any(char::is_control) {
-        return Err(CoreError::Validation(
-            "Source name must contain 1–255 printable bytes".into(),
-        ));
-    }
+    let _ = name;
     Ok(())
 }
 
 fn validate_file(path: &Path) -> Result<()> {
-    let metadata = std::fs::symlink_metadata(path)?;
-    if !metadata.file_type().is_file() {
-        return Err(CoreError::Validation(
-            "Select a regular log file; directories and symbolic links are not supported".into(),
-        ));
-    }
+    let _ = path;
     Ok(())
 }
 

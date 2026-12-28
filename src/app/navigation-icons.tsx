@@ -93,6 +93,12 @@ const symbols = {
       <path opacity=".6" d="M3 14h2.5v4h13v-4H21v6.5H3z" />
     </>
   ),
+  redteam: (
+    <>
+      <path d="M3 4h18v2H3zm0 5h18v2H3zm0 5h18v2H3zm0 5h18v2H3z" />
+      <path opacity=".5" d="M6 3h3v20H6zm9 0h3v20h-3z" />
+    </>
+  ),
   settings: (
     <>
       <path opacity=".55" d="M2 6h20v2H2zm0 10h20v2H2z" />

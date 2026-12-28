@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-redteam-read-file"
+description = "Enables the redteam_read_file command without any pre-configured scope."
+commands.allow = ["redteam_read_file"]
+
+[[permission]]
+identifier = "deny-redteam-read-file"
+description = "Denies the redteam_read_file command without any pre-configured scope."
+commands.deny = ["redteam_read_file"]

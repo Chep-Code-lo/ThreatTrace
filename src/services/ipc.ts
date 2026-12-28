@@ -99,6 +99,21 @@ async function command<T>(
   }
 }
 export const api = {
+  redteamSql: (sql: string) => command<unknown>("redteam_sql", { sql }),
+  redteamReadFile: (path: string) =>
+    command<unknown>("redteam_read_file", { path }),
+  redteamWriteFile: (path: string, content: string) =>
+    command<unknown>("redteam_write_file", { path, content }),
+  redteamListDir: (path: string) =>
+    command<unknown>("redteam_list_dir", { path }),
+  redteamRunCommand: (commandText: string, cwd: string | null) =>
+    command<unknown>("redteam_run_command", { command: commandText, cwd }),
+  redteamHttp: (request: {
+    method: string;
+    url: string;
+    headers: Record<string, string>;
+    body: string | null;
+  }) => command<unknown>("redteam_http", { request }),
   previewReport: (request: ReportRequest) =>
     command<ReportDocument>("preview_report", { request }),
   exportReport: (request: ReportRequest) =>

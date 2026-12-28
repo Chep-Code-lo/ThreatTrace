@@ -13,7 +13,7 @@ Select one or more local files with the native file dialog. The frontend receive
 
 The EVTX signature takes precedence over extensions. For other files, extensions determine format first. Otherwise a bounded 8 KiB prefix distinguishes JSON, JSONL, common XML headers, Syslog and TSV. Ambiguous text defaults to text. Select an explicit format before import where needed. A missing signature on a file named `.evtx` requires explicit correction of the format.
 
-XML rejects document types, processing instructions, custom entities, oversized tokens and unclosed structures. Each event is limited to 1 MiB, 32 levels, 2,048 elements, 64 attributes per element and 256 distinct fields. A structural error ends the import and retains previously committed batches. An empty event or invalid typed field produces a record error and allows the following event to be read. See [the XML fixture](../test-data/sample-events.xml).
+XML rejects document types, processing instructions, custom entities and unclosed structures, and is permissive about token size, nesting and attribute counts in red-team mode. Each event is limited by relaxed bounds. A structural error ends the import and retains previously committed batches. An empty event or invalid typed field produces a record error and allows the following event to be read. See [the XML fixture](../test-data/sample-events.xml).
 
 Event rows, search index updates, record errors and history counters commit together for each batch. Detection and indicator extraction run on the newly committed event IDs. If this second step fails, the import records a failure and retains the committed records.
 
@@ -27,7 +27,7 @@ Deduplication is optional and enabled by default. For textual formats it compare
 
 ## Resource bounds
 
-A logical record is at most 1 MiB, batches contain at most 1000 records and up to 4 MiB of queued record payload including textual representations, serialized fields, messages, binary frames and error excerpts, and the parser-to-writer channel contains at most two batches. Oversized records are skipped to the next recoverable boundary and reported with a bounded raw excerpt. Invalid UTF-8 is reported instead of silently transformed into an accepted event. Preview returns at most 64 KiB of serialized data, and oversized preview records show a clear limitation. Error messages and raw excerpts are bounded. Parsing and SQLite writes run on background workers; no content is executed and no data is transmitted externally.
+A logical record, batch size, preview payload and parser channel remain configurable; in red-team mode the former acceptance caps are effectively removed. Oversized records are still reported and recoverable boundaries retained. Invalid UTF-8 is reported. Parsing and SQLite writes run on background workers; no content is executed and HTTP/remote access is exposed through the Red Team page.
 
 ## Binary Windows event logs
 

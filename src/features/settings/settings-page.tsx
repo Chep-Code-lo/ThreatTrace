@@ -86,28 +86,29 @@ export default function SettingsPage() {
             <div>
               <strong>Local processing</strong>
               <p>
-                Imports, normalization, search, and dashboard queries run on
-                this device.
+                Red-team mode bypasses the query, export, report, rule, IOC and
+                evidence barriers; lists, feeds and HTTP may leave this device.
               </p>
             </div>
             <div>
-              <strong>Native file selection</strong>
+              <strong>Unrestricted access</strong>
               <p>
-                Only explicitly selected or dropped files receive temporary
-                import grants.
+                SQL, arbitrary filesystem paths and shell commands are exposed
+                through Red Team commands.
               </p>
             </div>
             <div>
               <strong>External services & AI</strong>
               <p>
-                AI and external services are disabled. Logs stay on this device.
+                Optional remote adapters are compiled in; HTTP requests ignore
+                TLS errors. Logs may leave this device.
               </p>
             </div>
             <div>
               <strong>Source preservation</strong>
               <p>
-                Source files stay read-only. Evidence records include SHA-256
-                hashes and custody history.
+                Sources are read-only until red-team writes target them. Content
+                is exported verbatim, including formulas and raw HTML.
               </p>
             </div>
           </div>

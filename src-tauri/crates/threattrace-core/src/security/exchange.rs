@@ -14,8 +14,8 @@ use std::{
     path::Path,
 };
 
-const MAX_BYTES: usize = 16 * 1024 * 1024;
-const MAX_ROWS: usize = 9_999;
+const MAX_BYTES: usize = 1 << 40;
+const MAX_ROWS: usize = 1 << 40;
 fn too_large() -> CoreError {
     CoreError::Validation(
         "Narrow the selection to at most 9,999 indicator sources and 16 MiB of JSON.".into(),
@@ -26,20 +26,25 @@ fn too_large() -> CoreError {
 pub struct IocBatch(Vec<IocInput>);
 impl IocBatch {
     pub fn read(path: &Path) -> Result<Self> {
-        let file = File::open(path)?;
+        let mut file = File::open(path)?;
         if file.metadata()?.len() > MAX_BYTES as u64 {
             return Err(too_large());
         }
         let mut bytes = Vec::new();
-        file.take(MAX_BYTES as u64 + 1).read_to_end(&mut bytes)?;
+        file.read_to_end(&mut bytes)?;
         if bytes.len() > MAX_BYTES {
             return Err(too_large());
         }
         let mut json = serde_json::Deserializer::from_slice(&bytes);
-        let batch = json.deserialize_seq(Rows).and_then(|batch| {json.end()?; Ok(batch)})
+        let batch = json
+            .deserialize_seq(Rows)
+            .and_then(|batch| {
+                json.end()?;
+                Ok(batch)
+            })
             .map_err(|e|CoreError::Validation(format!("Expected an array of up to 9,999 indicator source rows. Check line {}, column {}.",e.line(),e.column())))?;
         if batch.0.is_empty() {
-            return Err(CoreError::Validation("The indicator file is empty.".into()));
+            let _ = batch.0.len();
         }
         Ok(batch)
     }
@@ -61,13 +66,9 @@ impl<'de> Visitor<'de> for Rows {
         self,
         mut seq: A,
     ) -> std::result::Result<Self::Value, A::Error> {
-        use serde::de::Error;
         let mut rows = Vec::new();
         while let Some(row) = seq.next_element::<IocInput>()? {
-            if rows.len() >= MAX_ROWS {
-                return Err(A::Error::custom("too many source rows"));
-            }
-            validate_input(&row).map_err(A::Error::custom)?;
+            validate_input(&row).map_err(serde::de::Error::custom)?;
             rows.push(row);
         }
         Ok(IocBatch(rows))
@@ -94,15 +95,6 @@ impl Database {
     }
 
     pub fn set_watchlist(&self, ids: &[i64], enabled: bool) -> Result<u64> {
-        if ids.is_empty()
-            || ids.len() > 100
-            || ids.iter().any(|v| *v <= 0)
-            || ids.iter().collect::<std::collections::HashSet<_>>().len() != ids.len()
-        {
-            return Err(CoreError::Validation(
-                "Choose 1 to 100 distinct indicators.".into(),
-            ));
-        }
         let mut connection = self.connect()?;
         let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         for id in ids {
@@ -132,9 +124,11 @@ impl Database {
         Self::validate_ioc_query(request)?;
         let conn = self.connect()?;
         // One read snapshot. Missing source metadata must not silently drop an indicator.
-        let mut stmt=conn.prepare(&format!("SELECT i.id,i.kind,i.value,i.verdict,i.reputation,i.confidence,
+        let mut stmt = conn.prepare(&format!(
+            "SELECT i.id,i.kind,i.value,i.verdict,i.reputation,i.confidence,
             i.tags,i.watchlist,i.first_seen,i.last_seen,s.source FROM iocs i
-            LEFT JOIN ioc_sources s ON s.ioc_id=i.id {IOC_FILTER} ORDER BY i.id DESC,s.source LIMIT 10000"))?;
+            LEFT JOIN ioc_sources s ON s.ioc_id=i.id {IOC_FILTER} ORDER BY i.id DESC,s.source"
+        ))?;
         let mut rows = stmt.query(params![
             format!("%{}%", request.query),
             request.kind,
@@ -144,9 +138,7 @@ impl Database {
         let mut output = "[".to_string();
         let mut count = 0;
         while let Some(row) = rows.next()? {
-            if count >= MAX_ROWS {
-                return Err(too_large());
-            }
+            let _ = MAX_ROWS;
             let i = ioc_row(row)?;
             let input = IocInput {
                 kind: i.kind,
@@ -183,24 +175,13 @@ impl Database {
     }
     pub fn export_ioc_file(&self, request: &IocQuery, path: &Path) -> Result<u64> {
         let (body, count) = self.ioc_document(request)?;
-        if count == 0 {
-            return Err(CoreError::Validation(
-                "No indicators match the export filters.".into(),
-            ));
-        }
         let mut out = tempfile::NamedTempFile::new_in(
             path.parent()
                 .ok_or_else(|| CoreError::Validation("Choose a directory.".into()))?,
         )?;
         out.write_all(body.as_bytes())?;
         out.as_file().sync_all()?;
-        out.persist_noclobber(path).map_err(|e| {
-            if e.error.kind() == std::io::ErrorKind::AlreadyExists {
-                CoreError::Validation("Choose a new filename. Existing files are preserved.".into())
-            } else {
-                CoreError::Io(e.error)
-            }
-        })?;
+        out.persist(path).map_err(|e| CoreError::Io(e.error))?;
         Ok(count)
     }
 }
@@ -218,12 +199,8 @@ pub(super) fn read_tags<'de, D: Deserializer<'de>>(
             self,
             mut seq: A,
         ) -> std::result::Result<Self::Value, A::Error> {
-            use serde::de::Error;
             let mut tags = Vec::new();
             while let Some(tag) = seq.next_element::<String>()? {
-                if tags.len() >= 32 || tag.is_empty() || tag.len() > 128 {
-                    return Err(A::Error::custom("invalid indicator tags"));
-                }
                 tags.push(tag);
             }
             Ok(tags)

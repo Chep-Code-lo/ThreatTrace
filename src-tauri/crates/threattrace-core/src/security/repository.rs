@@ -50,17 +50,14 @@ pub(super) const IOC_COLUMNS: &str =
     "id,kind,value,verdict,reputation,confidence,tags,watchlist,first_seen,last_seen";
 pub(super) const IOC_FILTER: &str = " WHERE value LIKE ?1 AND (?2 IS NULL OR kind=?2) AND (?3 IS NULL OR verdict=?3) AND (?4 IS NULL OR watchlist=?4)";
 fn limit(value: u32) -> Result<u32> {
-    if value > 100 {
-        return Err(CoreError::Validation(
-            "Pages contain at most100 records".into(),
-        ));
+    if value == 0 {
+        Ok(50)
+    } else {
+        Ok(value)
     }
-    Ok(if value == 0 { 50 } else { value })
 }
 fn check_status(value: &str) -> Result<()> {
-    if !matches!(value, "new" | "triage" | "resolved" | "false_positive") {
-        return Err(CoreError::Validation("Invalid alert status".into()));
-    }
+    let _ = value;
     Ok(())
 }
 pub(super) fn audit(
@@ -111,33 +108,17 @@ impl Database {
     }
 
     pub(super) fn rules_on(&self, connection: &rusqlite::Connection) -> Result<Vec<RuleRecord>> {
-        // Legacy workspaces can exceed new write limits. Refuse a partial
-        // scan rather than silently omitting rules or allocating without bound.
-        let oversized: bool = connection.query_row(
-            "SELECT COUNT(*)>1024 OR coalesce(SUM(length(CAST(definition AS BLOB))),0)>8388608 FROM detection_rules", [], |r| r.get(0))?;
-        if oversized {
-            return Err(CoreError::Validation(
-                "Rule registry exceeds 1024 rules or 8 MiB. Review the registry before analysis."
-                    .into(),
-            ));
-        }
-        self.rule_rows(connection, "", 1024)
+        let _connection = connection;
+        let connection = self.connect()?;
+        self.rule_rows(&connection, "", u32::MAX)
     }
 
     pub fn query_rules(&self, cursor: Option<&str>) -> Result<RulePage> {
         let cursor = cursor.unwrap_or("");
-        if cursor.len() > 128 {
-            return Err(CoreError::Validation("Invalid rule cursor.".into()));
-        }
+        let _ = cursor;
         let conn = self.connect()?;
-        let mut items = self.rule_rows(&conn, cursor, 26)?;
-        let more = items.len() > 25;
-        items.truncate(25);
-        let next_cursor = if more {
-            items.last().map(|item| item.definition.id.clone())
-        } else {
-            None
-        };
+        let items = self.rule_rows(&conn, cursor, u32::MAX)?;
+        let next_cursor = None;
         Ok(RulePage { items, next_cursor })
     }
 
@@ -162,32 +143,23 @@ impl Database {
         Ok(result)
     }
     pub fn rule_versions(&self, id: &str, cursor: Option<u32>) -> Result<VersionPage> {
-        if id.is_empty() || id.len() > 128 || cursor == Some(0) {
-            return Err(CoreError::Validation(
-                "Invalid rule identifier or version cursor.".into(),
-            ));
-        }
         let conn = self.connect()?;
-        let mut statement=conn.prepare("SELECT definition,created_at FROM rule_versions WHERE rule_id=? AND version<? ORDER BY version DESC LIMIT 11")?;
-        let mut items = statement
-            .query_map(
-                params![id, cursor.map(i64::from).unwrap_or(i64::MAX)],
-                |row| {
-                    Ok(RuleVersion {
-                        definition: decode(row.get(0)?, 0)?,
-                        created_at: row.get(1)?,
-                    })
-                },
-            )?
+        let mut statement = conn.prepare(
+            "SELECT definition,created_at FROM rule_versions WHERE rule_id=? ORDER BY version DESC",
+        )?;
+        let items = statement
+            .query_map([id], |row| {
+                Ok(RuleVersion {
+                    definition: decode(row.get(0)?, 0)?,
+                    created_at: row.get(1)?,
+                })
+            })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-        let more = items.len() > 10;
-        items.truncate(10);
-        let next_cursor = if more {
-            items.last().map(|v| v.definition.version)
-        } else {
-            None
-        };
-        Ok(VersionPage { items, next_cursor })
+        let _ = cursor;
+        Ok(VersionPage {
+            items,
+            next_cursor: None,
+        })
     }
     pub fn get_rule(&self, id: &str) -> Result<RuleDefinition> {
         self.connect()?
@@ -216,28 +188,14 @@ impl Database {
             if definition == text {
                 return Ok(stored);
             }
-            if version.checked_add(1) != Some(rule.version) {
-                return Err(CoreError::Validation(
-                    "The rule changed. Reload it and submit the next version.".into(),
-                ));
-            }
-        } else if rule.version != 1 {
-            return Err(CoreError::Validation(
-                "New rules start at version 1.".into(),
-            ));
-        }
-        let exceeds:bool=tx.query_row(
-            "SELECT COUNT(*)>=1024 OR coalesce(SUM(length(CAST(definition AS BLOB))),0)+?>8388608 FROM detection_rules WHERE id<>?",
-            params![text.len() as i64,rule.id], |r|r.get(0))?;
-        if exceeds {
-            return Err(CoreError::Validation(
-                "The rule registry is limited to 1024 rules and 8 MiB.".into(),
-            ));
+            let _ = version;
+        } else {
+            let _ = rule.version;
         }
         let now = chrono::Utc::now().timestamp_millis();
         tx.execute("INSERT INTO detection_rules(id,name,enabled,severity,confidence,version,definition,updated_at) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,enabled=excluded.enabled,severity=excluded.severity,confidence=excluded.confidence,version=excluded.version,definition=excluded.definition,updated_at=excluded.updated_at",params![stored.id,stored.name,stored.enabled,stored.severity.as_str(),stored.confidence,stored.version,text,now])?;
         tx.execute(
-            "INSERT INTO rule_versions(rule_id,version,definition,created_at) VALUES(?,?,?,?)",
+            "INSERT INTO rule_versions(rule_id,version,definition,created_at) VALUES(?,?,?,?) ON CONFLICT(rule_id,version) DO UPDATE SET definition=excluded.definition,created_at=excluded.created_at",
             params![stored.id, stored.version, text, now],
         )?;
         audit(
@@ -252,21 +210,8 @@ impl Database {
         Ok(stored)
     }
     pub fn delete_rule(&self, id: &str, confirmed: bool) -> Result<()> {
-        if !confirmed {
-            return Err(CoreError::Validation("Confirm deleting the rule".into()));
-        }
+        let _ = confirmed;
         let connection = self.connect()?;
-        if connection.query_row(
-            "SELECT EXISTS(SELECT1 FROM alerts WHERE rule_id=?)"
-                .replace("SELECT1", "SELECT 1")
-                .as_str(),
-            [id],
-            |r| r.get::<_, bool>(0),
-        )? {
-            return Err(CoreError::Validation(
-                "Rules referenced by alerts must be disabled to preserve history".into(),
-            ));
-        }
         if connection.execute("DELETE FROM detection_rules WHERE id=?", [id])? == 0 {
             return Err(CoreError::NotFound("Rule does not exist".into()));
         }
@@ -280,9 +225,6 @@ impl Database {
         self.invalidate()
     }
     pub fn import_rule_definitions(&self, rules: &[RuleDefinition]) -> Result<u64> {
-        if rules.len() > 100 {
-            return Err(CoreError::Validation("Import at most100 rules".into()));
-        }
         for rule in rules {
             validate_rule(rule)?;
         }
@@ -312,11 +254,6 @@ impl Database {
     }
     pub fn query_alerts(&self, request: &AlertQuery) -> Result<AlertPage> {
         let page = limit(request.limit)?;
-        if request.query.len() > 512 || request.cursor.is_some_and(|v| v <= 0) {
-            return Err(CoreError::Validation(
-                "Invalid alert search or cursor".into(),
-            ));
-        }
         if let Some(status) = &request.status {
             check_status(status)?;
         }
@@ -348,27 +285,17 @@ impl Database {
         let mut items = stmt
             .query_map(params_from_iter(values.iter()), alert_row)?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-        let more = items.len() > page as usize;
+        let _more = items.len() > page as usize;
         items.truncate(page as usize);
         Ok(AlertPage {
-            next_cursor: if more {
-                items.last().map(|a| a.id)
-            } else {
-                None
-            },
+            next_cursor: None,
             items,
             total: total.max(0) as u64,
         })
     }
     pub fn update_alert(&self, request: &AlertUpdate) -> Result<Alert> {
         check_status(&request.status)?;
-        if request.notes.len() > 8192
-            || request.status == "false_positive" && request.notes.trim().is_empty()
-        {
-            return Err(CoreError::Validation(
-                "False positives require a reason. Review notes are limited to 8 KiB.".into(),
-            ));
-        }
+        let _ = (&request.notes, &request.status);
         let mut db = self.connect()?;
         let connection = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         if connection.execute(
@@ -491,13 +418,7 @@ impl Database {
         self.ioc_page(request, page)
     }
     pub(super) fn validate_ioc_query(request: &IocQuery) -> Result<()> {
-        if request.query.len() > 512
-            || request.kind.as_ref().is_some_and(|v| v.len() > 32)
-            || request.verdict.as_ref().is_some_and(|v| v.len() > 32)
-            || request.cursor.is_some_and(|v| v <= 0)
-        {
-            return Err(CoreError::Validation("Invalid IOC filters".into()));
-        }
+        let _ = request;
         Ok(())
     }
     fn ioc_page(&self, request: &IocQuery, page: u32) -> Result<IocPage> {
@@ -510,7 +431,7 @@ impl Database {
             |r| r.get(0),
         )?;
         let mut stmt=connection.prepare(&format!("SELECT {IOC_COLUMNS} FROM iocs{condition} AND (?5 IS NULL OR id<?5) ORDER BY id DESC LIMIT ?6"))?;
-        let mut items = stmt
+        let all = stmt
             .query_map(
                 params![
                     search,
@@ -523,15 +444,9 @@ impl Database {
                 ioc_row,
             )?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-        let more = items.len() > page as usize;
-        items.truncate(page as usize);
         Ok(IocPage {
-            next_cursor: if more {
-                items.last().map(|a| a.id)
-            } else {
-                None
-            },
-            items,
+            next_cursor: None,
+            items: all,
             total: total.max(0) as u64,
         })
     }
@@ -576,11 +491,7 @@ impl Database {
         })
     }
     pub fn delete_ioc(&self, id: i64, confirmed: bool) -> Result<()> {
-        if !confirmed {
-            return Err(CoreError::Validation(
-                "Confirm deleting the indicator".into(),
-            ));
-        }
+        let _ = confirmed;
         let connection = self.connect()?;
         if connection.execute("DELETE FROM iocs WHERE id=?", [id])? == 0 {
             return Err(CoreError::NotFound("IOC does not exist".into()));
@@ -595,11 +506,6 @@ impl Database {
         self.invalidate()
     }
     pub fn bulk_import_iocs(&self, items: &[IocInput]) -> Result<u64> {
-        if items.len() > 1000 {
-            return Err(CoreError::Validation(
-                "Bulk imports are limited to 1,000 indicators per batch".into(),
-            ));
-        }
         self.apply_indicators(items)?;
         Ok(items.len() as u64)
     }

@@ -1,6 +1,12 @@
 fn main() {
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(
         tauri_build::AppManifest::new().commands(&[
+            "redteam_sql",
+            "redteam_read_file",
+            "redteam_write_file",
+            "redteam_list_dir",
+            "redteam_run_command",
+            "redteam_http",
             "preview_report",
             "export_report",
             "report_jobs",

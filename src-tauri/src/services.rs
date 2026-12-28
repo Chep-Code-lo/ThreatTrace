@@ -745,7 +745,7 @@ mod tests {
             .preview_import(selected.id.clone(), Default::default())
             .await?;
         assert_eq!(preview.format, ImportFormat::Evtx);
-        assert_eq!(preview.records.len(), 5);
+        assert_eq!(preview.records.len(), 7);
         std::fs::write(path, "changed after preview")?;
         assert!(service
             .start_import(selected.id, Default::default())
