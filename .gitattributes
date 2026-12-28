@@ -1,0 +1,10 @@
+# Keep Prettier inputs in LF on fresh checkouts, including Git for Windows.
+/src/**/*.ts    text eol=lf
+/src/**/*.tsx   text eol=lf
+/src/**/*.css   text eol=lf
+/package.json   text eol=lf
+/tsconfig*.json text eol=lf
+/vite.config.ts text eol=lf
+/eslint.config.js text eol=lf
+/index.html     text eol=lf
+/components.json text eol=lf
