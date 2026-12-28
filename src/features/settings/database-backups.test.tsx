@@ -59,9 +59,19 @@ describe("database maintenance", () => {
     const { user, client } = setup();
     const choose = screen.getByRole("button", { name: "Restore backup" });
     await waitFor(() => expect(choose).toBeEnabled());
+    expect(screen.getByText(/database only/)).toHaveTextContent(
+      "Original logs and managed evidence files are excluded.",
+    );
+    await user.click(screen.getByText("How to preserve managed evidence"));
+    expect(
+      screen.getByText(/Copy the matching evidence directory/),
+    ).toBeVisible();
     await user.click(choose);
     expect(await screen.findByRole("dialog")).toHaveTextContent(
       "workspace.ttbackup",
+    );
+    expect(screen.getByRole("dialog")).toHaveTextContent(
+      "Restoring does not copy or replace managed evidence files.",
     );
     expect(api.restoreDatabase).not.toHaveBeenCalled();
     await user.click(screen.getByRole("button", { name: "Cancel" }));

@@ -3,8 +3,17 @@ import { twMerge } from "tailwind-merge";
 export function cn(...inputs: ClassValue[]): string {
   return twMerge(clsx(inputs));
 }
+const numbers = new Intl.NumberFormat();
+const timestamps = new Intl.DateTimeFormat(undefined, {
+  month: "short",
+  day: "2-digit",
+  hour: "2-digit",
+  minute: "2-digit",
+  second: "2-digit",
+  hour12: false,
+});
 export function formatNumber(value: number): string {
-  return new Intl.NumberFormat().format(value);
+  return numbers.format(value);
 }
 export function formatBytes(value: number): string {
   if (value < 1024) return `${value} B`;
@@ -13,14 +22,10 @@ export function formatBytes(value: number): string {
 }
 export function formatTime(value: number | null): string {
   if (value === null) return "Unknown time";
-  return new Date(value).toLocaleString(undefined, {
-    month: "short",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-    hour12: false,
-  });
+  const date = new Date(value);
+  return Number.isFinite(date.getTime())
+    ? timestamps.format(date)
+    : "Invalid time";
 }
 export function toLocalInput(value: number | null): string {
   if (value === null) return "";

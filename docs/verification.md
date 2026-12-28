@@ -1,6 +1,41 @@
 # Desktop verification
 
-## Continuation on Windows · 2026-12-28
+## Windows continuation from 11efe86 · 2026-12-28
+
+The clean baseline passed both format checks, Rust check, strict Clippy, the workspace tests (80), frontend lint, frontend tests (33), IPC verification and production frontend build. The baseline had 12 routes, schema 8 and 66 commands. The following checks apply to this working tree. Test data was isolated from the user's application data.
+
+| Outcome | Command or check | Coverage |
+| --- | --- | --- |
+| Passed | `cargo fmt --all -- --check`, `cargo check --workspace`, `cargo clippy --workspace --all-targets -- -D warnings` | MSVC workspace and examples |
+| Passed | `cargo clippy -p threattrace-core --all-targets --locked --features import-profile -- -D warnings` | Optional stage clocks and storage experiment |
+| Passed | `cargo test --workspace` | 83 core units, 7 desktop units, 3 existing integrations and 2 new recovery integrations. The two opt-in cases below are excluded from the 95. |
+| Passed | Isolated opt-in Windows ACL and large snapshot tests | See [recovery methodology and per-run sizes](recovery-testing.md). Controlled SQLITE_FULL and SQLITE_READONLY are separate from the Windows directory test. |
+| Passed | `npm run format:check`, `npm run lint`, `npm test`, `npm run build` | 36 tests in 16 files. Concurrent native compilation and unbounded jsdom parallelism triggered 5-second timeouts in earlier runs. With two workers the unchanged timeouts pass. |
+| Passed | `node scripts/verify-ipc.mjs` | 66 scoped command contracts and grants |
+| Passed | `npm run tauri build -- --debug --no-bundle`, `node scripts/desktop-smoke.mjs` | Windows WebView2. The final ordinary run reached the isolated app in 2,788 ms. This is a debug automation measurement. |
+| Passed | Native guard check | A second debug process encountering a locked temporary workspace displayed a warning and exited without opening a database. The host tests cover lock release on process exit. |
+| Passed | `npm run tauri build -- --no-bundle`, `npm run tauri build` | Windows release compiler and both unsigned bundle targets. The second invocation rebuilt the application with the final source and UI. |
+| Passed | `node scripts/desktop-smoke.mjs --profile` | Three final observations covering all 12 routes at 12 WebView2 viewport settings. [Timings, payloads and memory](desktop-performance.md). |
+| Passed with limited scope | `scripts/Test-WindowsSandbox.ps1` separately for MSI and NSIS | Fresh offline guests with WebView2, headless SYSTEM, custom NSIS destination. Silent installation, removal, LocalAppData marker and installed binary digest on reinstall passed. No interactive app launch. |
+| Passed | Manual release examples and storage inspection | See [benchmarks](performance.md) and the [stage and equivalence report](performance-audit.md). |
+
+The native smoke exercised an empty dashboard, Settings backup, JSONL import and field mapping, event filtering and raw detail, CSV save, restore, XML and seven binary EVTX records, repeat deduplication, source SHA-256, original frames, rendered XML, alert review, rule versioning, reanalysis, IOC review and exchange, correlation, case links and activity, evidence hashing and export, ATT&CK filters, feed import and nine report previews with JSON export.
+
+**Limitations.** Hosted CI and Linux/macOS builds were not run locally. The manual million-row and NTFS recovery exercises are skipped in the ordinary test runner. Physical disk exhaustion, power loss, physical monitors and true OS DPI changes were not tested. An interactive guest is needed for standard-user release workflows. No signing or publishing was attempted.
+
+### Current local Windows artifacts
+
+`scripts/Test-WindowsPackages.ps1` generated a local manifest under the ignored target directory. A separate invocation with `-ExpectedManifest target/qualification-current.json` verified the three hashes. The app is x64. The MSI is per-machine x64 with an embedded cabinet. NSIS uses an x86 launcher for the x64 application. Product version remains 0.1.0. All three files returned `NotSigned`. These digests identify the current local files and provide no publisher authentication.
+
+| Artifact | Bytes | SHA-256 |
+| --- | ---: | --- |
+| `threattrace.exe` | 23,160,320 | `0F1AC6FD4AF4ED761FDAF15CE8AD3B8B3668ED11215ECC333B2A9EB031232C96` |
+| `ThreatTrace_0.1.0_x64_en-US.msi` | 8,409,088 | `A88CC19161C2FD3A1B70D37E95B386840D29D279BF57324769EEE570BDC93049` |
+| `ThreatTrace_0.1.0_x64-setup.exe` | 5,951,097 | `85326A5E2DCA71C7DE6525BC9EDE148A42FF81B02D37715609119F43128C20F4` |
+
+See the [installer lifecycle log and standard-user checklist](release-checklist.md) for the exact scope of guest tests. Build output lives under `target/release` and was not published.
+
+## Historical P0–P11 continuation on Windows · 2026-12-28
 
 The clean e375a08 baseline passed 50 Rust and 17 frontend tests. The EVTX milestone passed 63 Rust and 19 frontend tests. The detection milestone passed 65 Rust and 21 frontend tests, including cancellation followed by another scan. All three passed workspace checks, strict Clippy, both format checks, ESLint and the TypeScript/Vite build. The initial EVTX release build succeeded. The [benchmark](performance.md) uses a separate optimized example.
 

@@ -1,0 +1,794 @@
+{
+  "date": "2026-12-28",
+  "system": {
+    "os": "Microsoft Windows 11 Pro 10.0.26300",
+    "cpu": "Intel(R) Core(TM) Ultra 5 125H",
+    "logical_processors": 18,
+    "memory_bytes": 33832394752,
+    "rust": "1.100.1 MSVC",
+    "profile": "release"
+  },
+  "baseline_revision": "11efe868fb46634c1b8e9474636dfe3cab428b4e",
+  "method": "See performance.md and performance-audit.md. Fresh database, synthetic binary EVTX, mandatory analysis included. All timings observed on a shared host. Process CPU and memory cover complete runs.",
+  "sha256": {
+    "before": "63FE2C5866079013668E454A17CA586E9C83BEAD28EB079E5D2F948D1C062003",
+    "optimized": "3894B79DA8070B94375D7355987B4271B159B81024D4BF8337CE853F3E602F53",
+    "verified": "5B61E54FDBBDFFB98792840130095D4ABDD5CC987719F027612ED72FD45767F1",
+    "profile_before": "A7DA14E36EEF73287AA47C9C2533703EBF9BF89C979F3CB6C6C43B05D634A568",
+    "profile_optimized": "93561517B1FAA5901988EC2E8094F9281552FF6F5819F3FAA7CA7D4249EC58E2"
+  },
+  "original_mixed_series": [
+    {
+      "variant": "before",
+      "events": 10000,
+      "eps": 697.63,
+      "import_ms": 14334.252,
+      "query_p50_ms": 8.039,
+      "query_p95_ms": 9.357,
+      "cancel_ms": 51.932,
+      "preview_ms": 1.596,
+      "db_open_ms": 461.343,
+      "source_bytes": 2625536,
+      "db_bytes": 31473664,
+      "working_set_peak_bytes": 23719936,
+      "sampled_private_peak_bytes": 13496320,
+      "cpu_seconds": 12.531,
+      "elapsed_seconds": 16.082,
+      "cpu_percent": 4.329
+    },
+    {
+      "variant": "before",
+      "events": 10000,
+      "eps": 653.25,
+      "import_ms": 15308.077,
+      "query_p50_ms": 7.995,
+      "query_p95_ms": 12.079,
+      "cancel_ms": 35.467,
+      "preview_ms": 1.192,
+      "db_open_ms": 492.051,
+      "source_bytes": 2625536,
+      "db_bytes": 31473664,
+      "working_set_peak_bytes": 20815872,
+      "sampled_private_peak_bytes": 13340672,
+      "cpu_seconds": 12.906,
+      "elapsed_seconds": 16.563,
+      "cpu_percent": 4.329
+    },
+    {
+      "variant": "before",
+      "events": 10000,
+      "eps": 651.635,
+      "import_ms": 15346.013,
+      "query_p50_ms": 7.455,
+      "query_p95_ms": 8.781,
+      "cancel_ms": 48.995,
+      "preview_ms": 1.187,
+      "db_open_ms": 621.929,
+      "source_bytes": 2625536,
+      "db_bytes": 31473664,
+      "working_set_peak_bytes": 21348352,
+      "sampled_private_peak_bytes": 13737984,
+      "cpu_seconds": 12.656,
+      "elapsed_seconds": 16.644,
+      "cpu_percent": 4.224
+    },
+    {
+      "variant": "before",
+      "events": 100000,
+      "eps": 520.697,
+      "import_ms": 192050.29,
+      "query_p50_ms": 50.646,
+      "query_p95_ms": 75.68,
+      "cancel_ms": 53.926,
+      "preview_ms": 1.702,
+      "db_open_ms": 511.613,
+      "source_bytes": 26218496,
+      "db_bytes": 298975232,
+      "working_set_peak_bytes": 22138880,
+      "sampled_private_peak_bytes": 14610432,
+      "cpu_seconds": 152.297,
+      "elapsed_seconds": 201.484,
+      "cpu_percent": 4.199
+    },
+    {
+      "variant": "before",
+      "events": 1000000,
+      "eps": 447.587,
+      "import_ms": 2234201.049,
+      "query_p50_ms": 113.563,
+      "query_p95_ms": 142.114,
+      "cancel_ms": 32.899,
+      "preview_ms": 1.16,
+      "db_open_ms": 790.442,
+      "source_bytes": 262148096,
+      "db_bytes": 2983895040,
+      "working_set_peak_bytes": 23613440,
+      "sampled_private_peak_bytes": 16613376,
+      "cpu_seconds": 1655.672,
+      "elapsed_seconds": 2357.248,
+      "cpu_percent": 3.902
+    },
+    {
+      "variant": "optimized",
+      "events": 10000,
+      "eps": 1239.932,
+      "import_ms": 8064.955,
+      "query_p50_ms": 10.248,
+      "query_p95_ms": 13.069,
+      "cancel_ms": 28.545,
+      "preview_ms": 1.394,
+      "db_open_ms": 732.608,
+      "source_bytes": 2625536,
+      "db_bytes": 30920704,
+      "working_set_peak_bytes": 23191552,
+      "sampled_private_peak_bytes": 15347712,
+      "cpu_seconds": 6.391,
+      "elapsed_seconds": 10.998,
+      "cpu_percent": 3.228
+    },
+    {
+      "variant": "optimized",
+      "events": 10000,
+      "eps": 1175.282,
+      "import_ms": 8508.593,
+      "query_p50_ms": 11.368,
+      "query_p95_ms": 15.288,
+      "cancel_ms": 46.544,
+      "preview_ms": 1.211,
+      "db_open_ms": 449.056,
+      "source_bytes": 2625536,
+      "db_bytes": 30920704,
+      "working_set_peak_bytes": 22274048,
+      "sampled_private_peak_bytes": 14778368,
+      "cpu_seconds": 7.281,
+      "elapsed_seconds": 9.984,
+      "cpu_percent": 4.052
+    },
+    {
+      "variant": "optimized",
+      "events": 10000,
+      "eps": 1356.013,
+      "import_ms": 7374.561,
+      "query_p50_ms": 9.327,
+      "query_p95_ms": 14.047,
+      "cancel_ms": 26.252,
+      "preview_ms": 1.886,
+      "db_open_ms": 596.396,
+      "source_bytes": 2625536,
+      "db_bytes": 30920704,
+      "working_set_peak_bytes": 22388736,
+      "sampled_private_peak_bytes": 14954496,
+      "cpu_seconds": 7,
+      "elapsed_seconds": 8.809,
+      "cpu_percent": 4.414
+    },
+    {
+      "variant": "optimized",
+      "events": 100000,
+      "eps": 855.279,
+      "import_ms": 116920.921,
+      "query_p50_ms": 19.635,
+      "query_p95_ms": 24.258,
+      "cancel_ms": 41.797,
+      "preview_ms": 1.15,
+      "db_open_ms": 457.837,
+      "source_bytes": 26218496,
+      "db_bytes": 293314560,
+      "working_set_peak_bytes": 23314432,
+      "sampled_private_peak_bytes": 15646720,
+      "cpu_seconds": 74.047,
+      "elapsed_seconds": 122.705,
+      "cpu_percent": 3.353
+    },
+    {
+      "variant": "optimized",
+      "events": 1000000,
+      "eps": 876.257,
+      "import_ms": 1141217.624,
+      "query_p50_ms": 89.213,
+      "query_p95_ms": 98.162,
+      "cancel_ms": 52.471,
+      "preview_ms": 0.577,
+      "db_open_ms": 262.049,
+      "source_bytes": 262148096,
+      "db_bytes": 2926723072,
+      "working_set_peak_bytes": 25403392,
+      "sampled_private_peak_bytes": 17907712,
+      "cpu_seconds": 898.828,
+      "elapsed_seconds": 1268.426,
+      "cpu_percent": 3.937
+    }
+  ],
+  "alternating_mixed": [
+    {
+      "variant": "before",
+      "events": 10000,
+      "eps": 434.78,
+      "import_ms": 23000.151,
+      "query_p50_ms": 14.058,
+      "query_p95_ms": 21.733,
+      "cancel_ms": 50.049,
+      "preview_ms": 1.556,
+      "db_open_ms": 548.513,
+      "source_bytes": 2625536,
+      "db_bytes": 31473664,
+      "working_set_peak_bytes": 21098496,
+      "sampled_private_peak_bytes": 13201408,
+      "cpu_seconds": 13.969,
+      "elapsed_seconds": 24.699,
+      "cpu_percent": 3.142
+    },
+    {
+      "variant": "optimized",
+      "events": 10000,
+      "eps": 912.676,
+      "import_ms": 10956.792,
+      "query_p50_ms": 23.752,
+      "query_p95_ms": 38.702,
+      "cancel_ms": 56.099,
+      "preview_ms": 0.876,
+      "db_open_ms": 586.567,
+      "source_bytes": 2625536,
+      "db_bytes": 30920704,
+      "working_set_peak_bytes": 22478848,
+      "sampled_private_peak_bytes": 14635008,
+      "cpu_seconds": 7.563,
+      "elapsed_seconds": 13.487,
+      "cpu_percent": 3.115
+    },
+    {
+      "variant": "optimized",
+      "events": 10000,
+      "eps": 910.171,
+      "import_ms": 10986.943,
+      "query_p50_ms": 10.082,
+      "query_p95_ms": 16.795,
+      "cancel_ms": 42.441,
+      "preview_ms": 1.081,
+      "db_open_ms": 693.367,
+      "source_bytes": 2625536,
+      "db_bytes": 30920704,
+      "working_set_peak_bytes": 22421504,
+      "sampled_private_peak_bytes": 14958592,
+      "cpu_seconds": 6.625,
+      "elapsed_seconds": 12.616,
+      "cpu_percent": 2.917
+    },
+    {
+      "variant": "before",
+      "events": 10000,
+      "eps": 624.394,
+      "import_ms": 16015.536,
+      "query_p50_ms": 44.728,
+      "query_p95_ms": 69.031,
+      "cancel_ms": 94.205,
+      "preview_ms": 0.849,
+      "db_open_ms": 463.216,
+      "source_bytes": 2625536,
+      "db_bytes": 31473664,
+      "working_set_peak_bytes": 21192704,
+      "sampled_private_peak_bytes": 13561856,
+      "cpu_seconds": 11,
+      "elapsed_seconds": 18.809,
+      "cpu_percent": 3.249
+    },
+    {
+      "variant": "before",
+      "events": 10000,
+      "eps": 302.398,
+      "import_ms": 33068.965,
+      "query_p50_ms": 8.335,
+      "query_p95_ms": 10.45,
+      "cancel_ms": 45.059,
+      "preview_ms": 1.32,
+      "db_open_ms": 1362.675,
+      "source_bytes": 2625536,
+      "db_bytes": 31473664,
+      "working_set_peak_bytes": 21110784,
+      "sampled_private_peak_bytes": 13250560,
+      "cpu_seconds": 14.797,
+      "elapsed_seconds": 35.404,
+      "cpu_percent": 2.322
+    },
+    {
+      "variant": "optimized",
+      "events": 10000,
+      "eps": 709.661,
+      "import_ms": 14091.233,
+      "query_p50_ms": 12.087,
+      "query_p95_ms": 18.772,
+      "cancel_ms": 45.995,
+      "preview_ms": 0.938,
+      "db_open_ms": 566.86,
+      "source_bytes": 2625536,
+      "db_bytes": 30920704,
+      "working_set_peak_bytes": 22360064,
+      "sampled_private_peak_bytes": 14684160,
+      "cpu_seconds": 8.484,
+      "elapsed_seconds": 15.561,
+      "cpu_percent": 3.029
+    },
+    {
+      "variant": "optimized",
+      "events": 10000,
+      "eps": 842.317,
+      "import_ms": 11872.018,
+      "query_p50_ms": 12.192,
+      "query_p95_ms": 18.108,
+      "cancel_ms": 48.961,
+      "preview_ms": 0.951,
+      "db_open_ms": 470.799,
+      "source_bytes": 2625536,
+      "db_bytes": 30920704,
+      "working_set_peak_bytes": 22347776,
+      "sampled_private_peak_bytes": 14856192,
+      "cpu_seconds": 7.766,
+      "elapsed_seconds": 13.402,
+      "cpu_percent": 3.219
+    },
+    {
+      "variant": "before",
+      "events": 10000,
+      "eps": 502.206,
+      "import_ms": 19912.146,
+      "query_p50_ms": 18.103,
+      "query_p95_ms": 27.261,
+      "cancel_ms": 55.248,
+      "preview_ms": 0.982,
+      "db_open_ms": 639.996,
+      "source_bytes": 2625536,
+      "db_bytes": 31473664,
+      "working_set_peak_bytes": 20959232,
+      "sampled_private_peak_bytes": 13172736,
+      "cpu_seconds": 13.375,
+      "elapsed_seconds": 21.927,
+      "cpu_percent": 3.389
+    },
+    {
+      "variant": "before",
+      "events": 10000,
+      "eps": 520.093,
+      "import_ms": 19227.323,
+      "query_p50_ms": 14.928,
+      "query_p95_ms": 31.138,
+      "cancel_ms": 42.115,
+      "preview_ms": 1.259,
+      "db_open_ms": 654.101,
+      "source_bytes": 2625536,
+      "db_bytes": 31473664,
+      "working_set_peak_bytes": 21446656,
+      "sampled_private_peak_bytes": 13742080,
+      "cpu_seconds": 11.547,
+      "elapsed_seconds": 21.07,
+      "cpu_percent": 3.045
+    },
+    {
+      "variant": "optimized",
+      "events": 10000,
+      "eps": 1117.794,
+      "import_ms": 8946.193,
+      "query_p50_ms": 12.533,
+      "query_p95_ms": 21.694,
+      "cancel_ms": 52.917,
+      "preview_ms": 1.083,
+      "db_open_ms": 634.98,
+      "source_bytes": 2625536,
+      "db_bytes": 30920704,
+      "working_set_peak_bytes": 22355968,
+      "sampled_private_peak_bytes": 14761984,
+      "cpu_seconds": 6.891,
+      "elapsed_seconds": 10.81,
+      "cpu_percent": 3.541
+    }
+  ],
+  "verified_mixed": [
+    {
+      "variant": "before",
+      "events": 10000,
+      "eps": 641.446,
+      "import_ms": 15589.771,
+      "query_p50_ms": 8.13,
+      "query_p95_ms": 9.228,
+      "cancel_ms": 52.134,
+      "preview_ms": 0.998,
+      "db_open_ms": 597.818,
+      "source_bytes": 2625536,
+      "db_bytes": 31473664,
+      "working_set_peak_bytes": 20713472,
+      "sampled_private_peak_bytes": 13111296,
+      "cpu_seconds": 13.469,
+      "elapsed_seconds": 16.925,
+      "cpu_percent": 4.421
+    },
+    {
+      "variant": "verified",
+      "events": 10000,
+      "eps": 1758.068,
+      "import_ms": 5688.062,
+      "query_p50_ms": 8.307,
+      "query_p95_ms": 11.069,
+      "cancel_ms": 34.93,
+      "preview_ms": 2.177,
+      "db_open_ms": 612.974,
+      "source_bytes": 2625536,
+      "db_bytes": 30920704,
+      "working_set_peak_bytes": 22454272,
+      "sampled_private_peak_bytes": 14909440,
+      "cpu_seconds": 6.547,
+      "elapsed_seconds": 7.628,
+      "cpu_percent": 4.768
+    },
+    {
+      "variant": "verified",
+      "events": 10000,
+      "eps": 1672.974,
+      "import_ms": 5977.378,
+      "query_p50_ms": 6.987,
+      "query_p95_ms": 10.313,
+      "cancel_ms": 49.437,
+      "preview_ms": 1.684,
+      "db_open_ms": 579.658,
+      "source_bytes": 2625536,
+      "db_bytes": 30920704,
+      "working_set_peak_bytes": 22679552,
+      "sampled_private_peak_bytes": 14544896,
+      "cpu_seconds": 6.75,
+      "elapsed_seconds": 7.344,
+      "cpu_percent": 5.106
+    },
+    {
+      "variant": "before",
+      "events": 10000,
+      "eps": 644.685,
+      "import_ms": 15511.443,
+      "query_p50_ms": 8.372,
+      "query_p95_ms": 10.051,
+      "cancel_ms": 48.049,
+      "preview_ms": 1.202,
+      "db_open_ms": 468.579,
+      "source_bytes": 2625536,
+      "db_bytes": 31473664,
+      "working_set_peak_bytes": 21254144,
+      "sampled_private_peak_bytes": 13561856,
+      "cpu_seconds": 13.266,
+      "elapsed_seconds": 16.691,
+      "cpu_percent": 4.415
+    },
+    {
+      "variant": "before",
+      "events": 10000,
+      "eps": 657.374,
+      "import_ms": 15212.043,
+      "query_p50_ms": 8.443,
+      "query_p95_ms": 9.784,
+      "cancel_ms": 42.89,
+      "preview_ms": 1.092,
+      "db_open_ms": 581.536,
+      "source_bytes": 2625536,
+      "db_bytes": 31473664,
+      "working_set_peak_bytes": 21377024,
+      "sampled_private_peak_bytes": 13611008,
+      "cpu_seconds": 13.125,
+      "elapsed_seconds": 16.503,
+      "cpu_percent": 4.419
+    },
+    {
+      "variant": "verified",
+      "events": 10000,
+      "eps": 1678.716,
+      "import_ms": 5956.934,
+      "query_p50_ms": 7.644,
+      "query_p95_ms": 9.138,
+      "cancel_ms": 44.347,
+      "preview_ms": 1.546,
+      "db_open_ms": 531.317,
+      "source_bytes": 2625536,
+      "db_bytes": 30920704,
+      "working_set_peak_bytes": 23007232,
+      "sampled_private_peak_bytes": 15093760,
+      "cpu_seconds": 6.453,
+      "elapsed_seconds": 7.162,
+      "cpu_percent": 5.005
+    },
+    {
+      "variant": "verified",
+      "events": 100000,
+      "eps": 1245.067,
+      "import_ms": 80316.956,
+      "query_p50_ms": 17.584,
+      "query_p95_ms": 19.145,
+      "cancel_ms": 40.818,
+      "preview_ms": 1.74,
+      "db_open_ms": 485.106,
+      "source_bytes": 26218496,
+      "db_bytes": 293314560,
+      "working_set_peak_bytes": 24137728,
+      "sampled_private_peak_bytes": 16699392,
+      "cpu_seconds": 74.641,
+      "elapsed_seconds": 84.349,
+      "cpu_percent": 4.916
+    },
+    {
+      "variant": "before",
+      "events": 100000,
+      "eps": 534.104,
+      "import_ms": 187229.556,
+      "query_p50_ms": 18.73,
+      "query_p95_ms": 20.32,
+      "cancel_ms": 44.019,
+      "preview_ms": 1.669,
+      "db_open_ms": 552.367,
+      "source_bytes": 26218496,
+      "db_bytes": 298975232,
+      "working_set_peak_bytes": 22265856,
+      "sampled_private_peak_bytes": 14807040,
+      "cpu_seconds": 146.156,
+      "elapsed_seconds": 191.16,
+      "cpu_percent": 4.248
+    }
+  ],
+  "profiled_distinct": [
+    {
+      "variant": "before",
+      "events": 10000,
+      "import_ms": 17654.9069,
+      "output_sha256": "304323ec879f987bfbd6940ffe8b7d6a7011c539bf30bf034ee188ff42388dc0",
+      "rows": {
+        "events": 10000,
+        "evtx_occurrences": 10000,
+        "alerts": 1720,
+        "alert_iocs": 3440,
+        "iocs": 8282,
+        "ioc_observations": 28280,
+        "audit_logs": 1739
+      },
+      "stage_ms_and_calls": {
+        "SourceRead": {
+          "ms": 2.2745,
+          "calls": 41
+        },
+        "SourceHash": {
+          "ms": 1.9629,
+          "calls": 41
+        },
+        "ChunkSetup": {
+          "ms": 0.2511,
+          "calls": 80
+        },
+        "Decode": {
+          "ms": 16.9128,
+          "calls": 10040
+        },
+        "Render": {
+          "ms": 28.666,
+          "calls": 10000
+        },
+        "XmlFields": {
+          "ms": 403.3169,
+          "calls": 10000
+        },
+        "FieldsSize": {
+          "ms": 20.2836,
+          "calls": 20000
+        },
+        "Normalize": {
+          "ms": 71.8246,
+          "calls": 10000
+        },
+        "Timestamp": {
+          "ms": 3.5215,
+          "calls": 10000
+        },
+        "RawStringCopy": {
+          "ms": 4.4254,
+          "calls": 10000
+        },
+        "Fingerprint": {
+          "ms": 25.6326,
+          "calls": 10000
+        },
+        "ProducerSend": {
+          "ms": 15337.2519,
+          "calls": 40
+        },
+        "WriterReceive": {
+          "ms": 0.5421,
+          "calls": 41
+        },
+        "StoreBatch": {
+          "ms": 7435.7742,
+          "calls": 40
+        },
+        "DuplicateCheck": {
+          "ms": 186.7636,
+          "calls": 10000
+        },
+        "FieldsEncode": {
+          "ms": 82.3648,
+          "calls": 10000
+        },
+        "InsertWithIndexesAndFts": {
+          "ms": 4843.7574,
+          "calls": 10000
+        },
+        "BinaryProvenance": {
+          "ms": 246.9591,
+          "calls": 10000
+        },
+        "StoreCommit": {
+          "ms": 740.5073,
+          "calls": 40
+        },
+        "AnalysisBatch": {
+          "ms": 10103.5446,
+          "calls": 40
+        },
+        "RuleLoad": {
+          "ms": 280.0454,
+          "calls": 40
+        },
+        "AnalysisProject": {
+          "ms": 279.8279,
+          "calls": 10000
+        },
+        "ExtractIocs": {
+          "ms": 642.3188,
+          "calls": 10000
+        },
+        "PersistIocs": {
+          "ms": 1157.5362,
+          "calls": 10000
+        },
+        "Detect": {
+          "ms": 137.2539,
+          "calls": 150000
+        },
+        "PersistAlerts": {
+          "ms": 207.3497,
+          "calls": 1720
+        },
+        "RuleMetrics": {
+          "ms": 81.9266,
+          "calls": 2000
+        },
+        "AnalysisCommit": {
+          "ms": 6360.0789,
+          "calls": 2000
+        },
+        "ImportPoll": {
+          "ms": 2492.3902,
+          "calls": 138
+        }
+      }
+    },
+    {
+      "variant": "after",
+      "events": 10000,
+      "import_ms": 8619.4654,
+      "output_sha256": "304323ec879f987bfbd6940ffe8b7d6a7011c539bf30bf034ee188ff42388dc0",
+      "rows": {
+        "events": 10000,
+        "evtx_occurrences": 10000,
+        "alerts": 1720,
+        "alert_iocs": 3440,
+        "iocs": 8282,
+        "ioc_observations": 28280,
+        "audit_logs": 1739
+      },
+      "stage_ms_and_calls": {
+        "SourceRead": {
+          "ms": 2.4763,
+          "calls": 41
+        },
+        "SourceHash": {
+          "ms": 1.9867,
+          "calls": 41
+        },
+        "ChunkSetup": {
+          "ms": 0.2941,
+          "calls": 80
+        },
+        "Decode": {
+          "ms": 19.1136,
+          "calls": 10040
+        },
+        "Render": {
+          "ms": 34.3961,
+          "calls": 10000
+        },
+        "XmlFields": {
+          "ms": 623.6956,
+          "calls": 10000
+        },
+        "FieldsSize": {
+          "ms": 40.2641,
+          "calls": 20000
+        },
+        "Normalize": {
+          "ms": 80.0701,
+          "calls": 10000
+        },
+        "Timestamp": {
+          "ms": 10.8244,
+          "calls": 10000
+        },
+        "Fingerprint": {
+          "ms": 23.9224,
+          "calls": 10000
+        },
+        "ProducerSend": {
+          "ms": 6893.3578,
+          "calls": 40
+        },
+        "WriterReceive": {
+          "ms": 16.6768,
+          "calls": 41
+        },
+        "StoreBatch": {
+          "ms": 5929.4381,
+          "calls": 40
+        },
+        "DuplicateCheck": {
+          "ms": 115.518,
+          "calls": 10000
+        },
+        "FieldsEncode": {
+          "ms": 81.0309,
+          "calls": 10000
+        },
+        "InsertWithIndexesAndFts": {
+          "ms": 4293.6732,
+          "calls": 10000
+        },
+        "BinaryProvenance": {
+          "ms": 257.7051,
+          "calls": 10000
+        },
+        "StoreCommit": {
+          "ms": 1125.2974,
+          "calls": 40
+        },
+        "AnalysisBatch": {
+          "ms": 2432.3969,
+          "calls": 40
+        },
+        "RuleLoad": {
+          "ms": 16.8735,
+          "calls": 40
+        },
+        "AnalysisProject": {
+          "ms": 251.6223,
+          "calls": 10000
+        },
+        "ExtractIocs": {
+          "ms": 612.3764,
+          "calls": 10000
+        },
+        "PersistIocs": {
+          "ms": 748.4732,
+          "calls": 10000
+        },
+        "Detect": {
+          "ms": 126.8709,
+          "calls": 150000
+        },
+        "PersistAlerts": {
+          "ms": 184.0067,
+          "calls": 1720
+        },
+        "RuleMetrics": {
+          "ms": 9.5477,
+          "calls": 160
+        },
+        "AnalysisCommit": {
+          "ms": 365.958,
+          "calls": 160
+        },
+        "ImportPoll": {
+          "ms": 1088.9603,
+          "calls": 70
+        }
+      }
+    }
+  ]
+}

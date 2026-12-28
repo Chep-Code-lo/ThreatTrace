@@ -4517,6 +4517,7 @@ dependencies = [
  "csv",
  "evtx",
  "keyring",
+ "miniz_oxide 0.8.9",
  "parking_lot",
  "printpdf",
  "quick-xml",

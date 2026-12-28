@@ -10,6 +10,12 @@ Select local logs, preview field mappings, import in batches and investigate the
 - **Evidence** manages read-only acquisition, SHA-256 verification, case links, custody history, verified copies and JSON manifests. Preserve managed files separately from database backups.
 - **MITRE ATT&CK** separates current rule coverage from historical alerts. **Reports** provides scoped preview and local JSON, CSV, HTML and PDF exports.
 
+## Operations and verification
+
+Database backups include event data, local analysis, investigations and custody metadata. Keep original logs and managed evidence files separately. Follow the [backup and recovery procedure](docs/recovery-testing.md) before replacing a workspace.
+
+See the [release benchmark](docs/performance.md), [desktop measurements](docs/desktop-performance.md), [verification results](docs/verification.md) and [Windows qualification checklist](docs/release-checklist.md). The benchmark uses synthetic binary EVTX and a temporary database. No profiler or remote provider is enabled in the desktop build.
+
 ## Development
 
 Requirements: Rust 1.94 or newer, Node 22.12 or newer (Node 24 recommended), npm, and the [Tauri 2 platform prerequisites](https://v2.tauri.app/start/prerequisites/). Windows needs MSVC C++ build tools, a Windows SDK, and WebView2. Linux needs GTK 3 and WebKitGTK 4.1 development libraries. macOS needs Xcode command-line tools.

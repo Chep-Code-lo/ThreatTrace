@@ -107,6 +107,10 @@ impl Database {
     }
     pub fn list_rules(&self) -> Result<Vec<RuleRecord>> {
         let connection = self.connect()?;
+        self.rules_on(&connection)
+    }
+
+    pub(super) fn rules_on(&self, connection: &rusqlite::Connection) -> Result<Vec<RuleRecord>> {
         // Legacy workspaces can exceed new write limits. Refuse a partial
         // scan rather than silently omitting rules or allocating without bound.
         let oversized: bool = connection.query_row(
@@ -117,7 +121,7 @@ impl Database {
                     .into(),
             ));
         }
-        self.rule_rows(&connection, "", 1024)
+        self.rule_rows(connection, "", 1024)
     }
 
     pub fn query_rules(&self, cursor: Option<&str>) -> Result<RulePage> {

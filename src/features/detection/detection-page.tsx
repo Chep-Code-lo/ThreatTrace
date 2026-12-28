@@ -31,10 +31,14 @@ export default function DetectionPage() {
   const active = !!job && job.finishedAt === null;
   const last = useRef<string | null>(null);
   useEffect(() => {
-    if (job?.finishedAt && last.current !== job.id) {
+    if (!job) return;
+    if (job.finishedAt === null) {
       last.current = job.id;
+    } else if (last.current === job.id) {
+      last.current = null;
       void client.invalidateQueries({ queryKey: ["detection"] });
       void client.invalidateQueries({ queryKey: ["indicators"] });
+      void client.invalidateQueries({ queryKey: ["attack"] });
     }
   }, [client, job]);
   const start = useMutation({

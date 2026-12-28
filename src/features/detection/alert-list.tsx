@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { pageGcTime } from "../../app/query-client";
 import { Link, useSearchParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ColumnDef } from "@tanstack/react-table";
@@ -58,6 +59,9 @@ export function AlertList() {
   };
   const alerts = useQuery({
     queryKey: ["detection", "alerts", request],
+    gcTime: pageGcTime(
+      !query && !severity && !status && request.cursor === null,
+    ),
     queryFn: () => api.alerts(request),
   });
   const next = alerts.data?.nextCursor;

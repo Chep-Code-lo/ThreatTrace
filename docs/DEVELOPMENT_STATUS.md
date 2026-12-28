@@ -1,14 +1,33 @@
 # ThreatTrace development status
 
-Updated 2026-12-28 on Windows. This is the current handoff. [Initial MVP verification](verification.md) and [prior notes](current-work.md) describe earlier builds. The current session began with a clean `master` at `e375a08`, tracking `origin/master`. The earlier recovery below predates that commit.
+Updated 2026-12-28 on Windows. This is the current handoff. Work started from clean `master` at `11efe86`, tracking `origin/master`. There was no project AGENTS.md. The earlier P0–P11 reports below describe their own builds.
 
 ## Current handoff
 
-The initial repository passed the P0 baseline. P1 through P9 have integrated Windows desktop workflows with the limits below. P10 covers measured performance and targeted hardening. P11 produced local unsigned Windows x64 packages. Release qualification is partial. The latest Windows verification passed 80 Rust tests, 33 frontend tests and native smoke. The main window exposes 66 application commands and only listen/unlisten from the event API. The database is at schema 8. No external provider or AI capability is enabled.
+The starting workspace had schema 8, 66 scoped application commands, 12 desktop pages, 80 passing Rust tests and 33 passing frontend tests. Native binary EVTX, local analysis, case and evidence workflows, offline ATT&CK, feeds, reports and the database-only backup workflow were already integrated. Existing routing, SQLite/WAL/FTS5, native grants, and the Rust core were retained. AI and remote providers remain disabled. No new runtime dependencies, IPC commands, permission grants or frontend packages were added.
 
-The earlier MVP inventory and verification sections are historical. Current results are in [verification](verification.md), [release measurements](performance.md) and the phase notes below.
+**Current verification.** Schema 9, 66 commands, 12 desktop pages, 95 standard Rust tests and 36 frontend tests. The two opt-in recovery tests are tracked separately. See [verification](verification.md) for checks and unverified workflows, [measurements](performance.md) for the performance targets and [Windows release qualification](release-checklist.md) for installer scope. A packaged binary alone is insufficient for release approval.
 
-## Current continuation · native Windows Event Log
+**Measured result.** Final release verification with local analysis reached 1,678.72 events/s for 10k (2.60×, median of three pairs) and 1,245.07 events/s for 100k (2.33×, one pair). In the earlier million-event series with the optimized writer, throughput went from 447.59 to 876.26 events/s. Import time went from 2,234.20 to 1,141.22 seconds and first-page P95 from 142.11 to 98.16 ms. The 1.96× observation is below both the 2× goal and 1,000 events/s. Peak working set and time to cancel a duplicate import increased. The separate schema 9 million-row snapshot test passed backup, restore, digest, integrity and relationship checks on an isolated seeded workspace.
+
+### Current implementation and limits
+
+- **P12–P14 implemented and measured.** Release stage clocks found that the writer held up the parser. The single connection per import keeps prepared statements through the job. Analysis groups up to 64 ascending IDs and streams projections. Filter-free event counts use SQLite's Count opcode. Migration 009 drops two indexes already covered by 001. The 006 event-to-IOC index remains. No previously applied migration changed. Unsorted analysis callers retain their original five-ID ordering groups, and repeated IDs are rejected before metrics change.
+- **P15–P17 implemented with limits.** An isolated lossless compression experiment saved zero event-table pages. The database retains plain rendered XML, searchable fields, source hashes and exact frames. Normalization moves the raw string and EVTX decoding skips a second capture. The analysis input budget is checked before appending text. Regex reuse is scoped to a version snapshot. The IOC ID cache lives for one transaction. Tests cover group rollback, repeated analysis, rule changes, local verdicts and equivalence of individual and grouped writes. See the [audit](performance-audit.md) for allocations outside the application cap, timing variation, ordered result digests and remaining writer costs.
+- **P18 integrated with measured limitations.** A single coordinator polls import history and coalesces result refreshes. Terminal states refresh immediately. Unused paged queries and previews expire promptly. A small set of unfiltered first pages stays available for five seconds. Explorer draft typing avoids rerendering the results. See the [WebView2 report](desktop-performance.md). Emulated viewport sizes do not verify native Windows scaling, file dialogs or different physical displays.
+- **P19–P20 implemented and tested in isolated workspaces.** The desktop takes a crash-released workspace lock before marking orphaned jobs failed. Restore rejects active journals and detects changes during staging, accepts the two trusted DDL newline variants and supports cancellation while waiting for the maintenance guard. Recovery tests terminate child processes during all four long operations. Settings explains why managed bytes must be preserved separately. See [recovery and custody](recovery-testing.md) for the file-level procedure, NTFS and SQLite failure tests, snapshot sizes and recovery times.
+- **P21 partial.** Both new unsigned 0.1.0 x64 installers passed read-only metadata and SHA-256 checks, silent installation, normal removal, test-marker retention and reinstall with identical payload hashes in separate disconnected Windows Sandbox instances. Headless SYSTEM does not cover normal desktop-user operation or upgrading a previous version. No installation was performed on the host. Signing, publishing and uploading remain disabled.
+- **P22 configured, hosted runs unverified.** Windows and Linux CI use locked Rust checks and the frontend suites. Windows also produces unsigned packages and validates their metadata and hashes. The opt-in instrumentation is covered by a second strict Clippy command. Vitest limits jsdom concurrency to two workers without extending timeouts. Manual performance and large snapshot exercises stay outside ordinary CI.
+
+### Files for the next session
+
+- Rust core under `src-tauri/crates/threattrace-core/` includes `Cargo.toml`, `examples/evtx_benchmark.rs`, `examples/evtx_benchmark/stats.rs`, `src/{lib,profile,db,db/maintenance}.rs`, `src/import/{mod,evtx,normalize,xml,tests/evtx_tests}.rs`, `src/security/{engine,repository,rules,tests}.rs` and `tests/recovery.rs` with child-process and ACL helpers. The workspace lockfile lists the existing miniz_oxide 0.8.9 for benchmark experiments only. Desktop ownership is in `src-tauri/src/{lib,workspace}.rs`. The only new migration is `src-tauri/migrations/009_redundant_indexes.sql`.
+- React changes cover `src/main.tsx`, `src/app/` query client and coordinator, `src/hooks/use-import-jobs.ts`, `src/lib/utils.ts`, query and component tests, and feature files for dashboard, events, detection, indicators, cases, evidence, local feeds, import errors and database settings. Test parallelism is in `vite.config.ts`.
+- Local verification uses `scripts/{Measure-Evtx,Compare-Evtx,Measure-ReleaseSession,Test-WindowsPackages,Test-WindowsSandbox}.ps1` and `scripts/{desktop-smoke,desktop-profile}.mjs`. CI is in `.github/workflows/ci.yml`. README, architecture, roadmap, imports, verification and performance notes link to the detailed reports.
+
+## Historical P0–P11 notes
+
+## Historical native Windows Event Log milestone
 
 - **P0 passed.** The checked-out code had 18 app commands, four routes, migrations 1–4, integrated UTF-8 XML and no binary EVTX. The MSVC workspace passed format, check, strict Clippy and all 50 tests. Frontend format, lint, all 17 tests and the production build passed. No AGENTS.md was present.
 - **P1 integrated on Windows.** Native selection and drop grants, automatic signature detection, explicit EVTX choice, bounded preview, field mapping, history, cancellation, offline analysis, deduplication, Explorer inspection and backup/restore use the existing import and command paths. [Reader behavior and parser tradeoffs](imports.md#binary-windows-event-logs) cover original binary frames, rendered XML, field fidelity, source integrity limits and fingerprints. Checked the synthetic file with Windows Event Log Reader independently of the Rust parser.
@@ -82,7 +101,7 @@ The earlier MVP inventory and verification sections are historical. Current resu
 - Optimized Tauri build and local NSIS and MSI bundle generation passed for x64. [Verification](verification.md#windows-x64-packaging) records the three artifact paths, sizes, SHA-256 digests, version information, status and commands. MSI inspection verified the embedded cabinet and executable size. No signing, installation or distribution was performed.
 - The isolated end-to-end run used the debug build. Release startup, installation on a clean machine, upgrade, uninstall and macOS remain unverified. Linux desktop checks were blocked by missing Rust, GTK 3 and WebKitGTK 4.1 in Ubuntu WSL. No installer source, release configuration, dependencies or capabilities were changed.
 
-## Recovery and architecture
+## Historical pre-EVTX recovery and architecture
 
 The interrupted tree had four React routes, 13 registered application commands, four migrations and substantial portable Rust modules beyond the original MVP. Both `cargo check --workspace` and `cargo test --workspace` stopped at a missing `BackgroundJob.result_truncated` initializer. A database test still expected schema 1. The original frontend built, passed ESLint and passed 11 tests. There were no actionable TODO or FIXME markers in the source. The unfinished work was in the code and handoff notes.
 
@@ -91,7 +110,7 @@ The interrupted tree had four React routes, 13 registered application commands, 
 - Bundled SQLite runs in WAL mode with foreign keys, FTS5 triggers and indexed typed columns. Schema 1 covers events and imports, 2 rules/alerts/IOCs/jobs, 3 investigations/evidence 4 ATT&CK/feeds, 5 EVTX provenance, 6 analysis indexes, 7 audit indexing and 8 alert case indexing. Migrations and interrupted-job recovery share one transaction. Startup then seeds built-in rules and local ATT&CK data.
 - The Tokio import service admits two concurrent files. Each parser sends bounded batches through a two-slot channel to a blocking writer. Only committed, newly inserted IDs go to deterministic offline detection and IOC extraction. AI is disabled by default. The desktop does not enable the core's optional `remote` feature.
 
-## Verified desktop workflows
+## Historical pre-EVTX desktop workflows
 
 | Area | Working scope | Limits and remaining work |
 | --- | --- | --- |
@@ -107,7 +126,7 @@ The interrupted tree had four React routes, 13 registered application commands, 
 | Local feeds | Local file selection, preview of selection metadata, progress, cancellation, source history and validation errors | JSON and STIX have document limits. STIX supports a small equality subset. Remote sync is disabled. |
 | Reporting | Typed local preview, JSON, CSV, HTML and PDF save jobs, references and audit | Summaries are bounded. Case and custody reports use the existing detail limits. Large event CSV is a separate streaming export. |
 
-## Partial and missing modules
+## Historical pre-EVTX gaps
 
 A portable implementation or unit test alone does not establish a finished desktop feature. The following work remains outside the verified desktop scope. See `src-tauri/src/lib.rs`, `src-tauri/build.rs`, `src-tauri/capabilities/main.json` and `src/app/app.tsx` for the exposed surface.
 
@@ -161,4 +180,4 @@ The final release executable has SHA-256 `57BD19BA24C7FE877A264B6235969F6E6908EC
 
 ## Exact next task
 
-Run clean Windows x64 installer verification in a disposable VM. Test the NSIS and MSI separately with WebView2 present, exercise first launch offline, import the synthetic EVTX and verify a backup/restore, then test upgrade and uninstall while preserving a test workspace. Record startup timing and retained data. Keep packages unsigned until the release owner supplies signing credentials.
+Run the [interactive x64 installer checklist](release-checklist.md) under a standard local user on two clean, offline VM snapshots with WebView2. Start with MSI, then repeat with NSIS. Verify first launch, migration 9, EVTX search, analysis, custody, reports, database restore and restart. Record cold and warm startup, native scaling and idle memory. Exercise an actual lower-version upgrade and retained-workspace uninstall and reinstall. Keep signing and publication disabled. The next performance experiment is to isolate the cost of event inserts, secondary indexes and FTS5 maintenance on a quiet machine using the same full-analysis workloads.

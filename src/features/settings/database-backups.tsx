@@ -74,9 +74,26 @@ export function DatabaseBackups() {
       <div className="privacy-list">
         <div>
           <p className="!mt-0">
-            Backups contain unencrypted workspace data. Store them securely.
-            Original logs and managed evidence files are separate.
+            This unencrypted backup contains the database only, including raw
+            events, evidence metadata and custody history. Store it securely.
+            Original logs and managed evidence files are excluded.
           </p>
+          <details className="mt-3 text-xs">
+            <summary className="cursor-pointer">
+              How to preserve managed evidence
+            </summary>
+            <p>
+              Finish active jobs, create the database backup and close
+              ThreatTrace. Copy the matching evidence directory from the
+              application data folder to secure storage. Keep its filenames
+              unchanged and preserve original logs separately.
+            </p>
+            <p>
+              For individual items, use Export verified copy and Export manifest
+              in Evidence. After restoring a database, verify the managed files
+              against their recorded SHA-256 before relying on them.
+            </p>
+          </details>
           <div className="mt-4 flex flex-wrap gap-2">
             <Button
               variant="primary"
@@ -155,7 +172,7 @@ export function DatabaseBackups() {
           if (!open && !restore.isPending) setSelected(null);
         }}
         title="Replace this workspace database?"
-        description="Restoring replaces all current records and settings. Changes made since the backup will be lost. Create a backup of this workspace first if you need to keep them."
+        description="Restoring replaces all current records and settings. Changes made since the backup will be lost. Back up this database first and preserve its evidence directory separately. Restoring does not copy or replace managed evidence files."
       >
         {selected && (
           <>

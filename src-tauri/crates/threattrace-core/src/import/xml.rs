@@ -22,6 +22,7 @@ fn invalid(message: &str) -> CoreError {
 struct Capture<'a, R> {
     input: BufReader<R>,
     raw: Vec<u8>,
+    capture_raw: bool,
     token: &'a CancellationToken,
 }
 
@@ -45,7 +46,9 @@ impl<R: Read> BufRead for Capture<'_, R> {
         Ok(&input[..input.len().min(remaining)])
     }
     fn consume(&mut self, amount: usize) {
-        self.raw.extend_from_slice(&self.input.buffer()[..amount]);
+        if self.capture_raw {
+            self.raw.extend_from_slice(&self.input.buffer()[..amount]);
+        }
         self.input.consume(amount);
     }
 }
@@ -212,6 +215,9 @@ pub(super) fn walk_xml(
 // Only the library's UTF-8 rendering enters this decoder. Binary input is
 // always handled by the separate EVTX reader.
 pub(super) fn rendered_fields(xml: &str, token: &CancellationToken) -> Result<Value> {
+    if xml.len() > MAX_RECORD_BYTES {
+        return Err(invalid("Rendered EVTX record exceeds the 1 MiB limit."));
+    }
     let mut decoded = None;
     read_document(
         BufReader::new(xml.as_bytes()),
@@ -242,6 +248,8 @@ fn read_document<R: Read>(
     let mut reader = Reader::from_reader(Capture {
         input,
         raw: Vec::new(),
+        // The EVTX caller already owns the complete, size-checked UTF-8 string.
+        capture_raw: !binary,
         token,
     });
     reader.config_mut().expand_empty_elements = true;

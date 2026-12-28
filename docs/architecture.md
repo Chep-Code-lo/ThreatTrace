@@ -7,7 +7,7 @@ ThreatTrace is an offline-first Tauri 2 modular monolith. See [development statu
 - React presentation uses strict TypeScript, React Router, TanStack Query, Table and Virtual, Zustand, and typed IPC. It never opens the database or reads arbitrary files.
 - The Tauri host owns application state, native file selection grants, and explicit commands. File paths and database paths are not returned to the WebView.
 - `threattrace-core` owns domain models, validation, a bounded ingestion service, a safe query AST/compiler, and SQLite repositories. It can be tested without a desktop runtime.
-- SQLite uses WAL, foreign keys, migrations, indexed typed event columns, flexible JSON attributes, and FTS5. Each blocking database operation opens a local connection and runs on a blocking worker.
+- SQLite uses WAL, foreign keys, migrations, indexed typed event columns, flexible JSON attributes, and FTS5. Blocking workers own SQLite connections. An import writer keeps one guarded connection and its 48-entry prepared statement cache for the life of the job. It holds no transaction while waiting for the next batch. The existing two-slot channel and two-import limit are unchanged.
 
 ## Initial vertical slice
 
@@ -35,7 +35,15 @@ Migration 005 adds optional source SHA-256 and modification time to import jobs,
 
 The Detections route submits declarative data through ten main-window commands. Rust validates the rule tree, sizes and version sequence. Changing the enabled flag creates a new version. Alert detail resolves the exact version stored with the match. Review updates and audit records share a transaction. Rule JSON cannot execute scripts.
 
-Analysis reuses prepared statements for IOC observations, verdict lookups and alert links. Each transaction updates the execution count, match count and elapsed time once per rule for its committed events. A single reanalysis worker snapshots the current rule set and an upper event ID, then pages matching IDs. It checks cancellation during SQLite queries and within bounded transactions. Rules evaluate stored fields and locally recorded reputation. Repeating an analysis preserves existing review decisions and observation identities. Migration 006 covers indexed user and source IP time windows and event-to-IOC lookups. Broad time windows can still take significant CPU.
+Analysis reuses prepared statements for IOC observations, verdict lookups and alert links. Each transaction updates the execution count, match count and elapsed time once per rule for its committed events. A single reanalysis worker snapshots the current rule set and an upper event ID, then pages matching IDs. It checks cancellation during SQLite queries and within bounded transactions. Rules evaluate stored fields and locally recorded reputation. Repeating an analysis preserves existing review decisions and observation identities. Import batches refresh validated rule definitions. An explicit rescan keeps its initial snapshot. At most eight compiled expressions are retained per snapshot. Further expressions use the same bounded compiler on demand. Each analysis transaction projects up to 64 increasing event IDs through one bound JSON array and consumes normalized rows individually. Duplicate IDs are rejected before writing. Unsorted public calls keep their original five-ID ordering groups. Each group reuses up to 256 indicator IDs locally while still writing every new observation and association. An error rolls back the whole current analysis group. The committed import batch survives, so interrupted jobs may require a rescan.
+
+Migration 009 removes two duplicate indexes from 006. Migration 001 already covers user and source IP time windows. The event-to-IOC index from 006 stays in use. An unfiltered exact total uses SQLite's Count opcode. Filtered totals use the existing bound predicates before the pagination cursor. Broad time windows can still take significant CPU.
+
+## Desktop refresh and resource ownership
+
+One persistent coordinator polls import history every 750 ms while active or queued. History views share that query. Progress can refresh the affected queries at most once every five seconds. A terminal state flushes the final changes, including any partial results. Inactive cursor pages, previews and feature-specific large projections have zero query retention. Selected unfiltered landing pages stay reusable for five seconds. Other unused queries expire after 30 seconds. See [desktop measurements](desktop-performance.md).
+
+Workspace restore stages a private copy, checks the schema, integrity, foreign keys and FTS consistency, and requires an idle workspace before replacement. The maintenance guard is process-local. Before startup recovery, the desktop takes an OS lock on an empty workspace file and holds the handle until exit. A second process cannot mark active jobs as interrupted. Closing the handle releases the lock, including after a process crash. See [recovery and custody checks](recovery-testing.md) for database-only backup scope, external evidence handling and interruption limits.
 
 ## Local indicators
 

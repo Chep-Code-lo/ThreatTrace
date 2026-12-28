@@ -10,9 +10,11 @@ mod investigations;
 mod maintenance;
 mod reports;
 mod services;
+mod workspace;
 
 use services::DesktopService;
 use tauri::{Emitter, Manager, WindowEvent};
+use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 use threattrace_core::Database;
 use tracing_subscriber::EnvFilter;
 
@@ -28,8 +30,29 @@ pub fn run() {
             let data_directory = std::env::var_os("THREATTRACE_DEV_DATA_DIR")
                 .map(std::path::PathBuf::from)
                 .unwrap_or(data_directory);
-            std::fs::create_dir_all(&data_directory)?;
-            let data_directory = data_directory.canonicalize()?;
+            // Startup recovery must never mark another live instance's jobs as interrupted.
+            let (data_directory, guard) = match workspace::acquire(&data_directory) {
+                Ok(workspace) => workspace,
+                Err(error) => {
+                    let message = if error.kind() == std::io::ErrorKind::WouldBlock {
+                        "This workspace is already open. Use the running ThreatTrace window or close it before trying again."
+                    } else {
+                        "ThreatTrace could not secure the workspace. Check the application data directory permissions and support for file locking."
+                    };
+                    eprintln!("{message} ({:?})", error.kind());
+                    if let Some(window) = app.get_webview_window("main") {
+                        window.hide()?;
+                    }
+                    let handle = app.handle().clone();
+                    app.dialog()
+                        .message(message)
+                        .title("ThreatTrace workspace unavailable")
+                        .kind(MessageDialogKind::Warning)
+                        .show(move |_| handle.exit(1));
+                    return Ok(());
+                }
+            };
+            app.manage(guard);
             let logs = data_directory.join("logs");
             std::fs::create_dir_all(&logs)?;
             let appender = tracing_appender::rolling::RollingFileAppender::builder()
@@ -60,7 +83,11 @@ pub fn run() {
         })
         .on_window_event(|window, event| {
             if let WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) = event {
-                let service = window.state::<DesktopService>().inner().clone();
+                let Some(service) = window.try_state::<DesktopService>() else {
+                    // A second launch can be waiting for the workspace warning to close.
+                    return;
+                };
+                let service = service.inner().clone();
                 let paths = paths.clone();
                 let window = window.clone();
                 tauri::async_runtime::spawn(async move {

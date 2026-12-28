@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { Profiler } from "react";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -21,6 +22,7 @@ describe("event filtering", () => {
     mocked.events.mockResolvedValue({ items: [], nextCursor: null, total: 0 });
   });
   it("preserves a dashboard scope and sends submitted query text through IPC", async () => {
+    const commit = vi.fn();
     render(
       <QueryClientProvider
         client={
@@ -28,7 +30,9 @@ describe("event filtering", () => {
         }
       >
         <MemoryRouter initialEntries={["/events?severity=high&source=sysmon"]}>
-          <EventsPage />
+          <Profiler id="explorer" onRender={commit}>
+            <EventsPage />
+          </Profiler>
         </MemoryRouter>
       </QueryClientProvider>,
     );
@@ -42,11 +46,14 @@ describe("event filtering", () => {
       }),
     );
     const user = userEvent.setup();
+    commit.mockClear();
     await user.type(
       screen.getByLabelText("Search query"),
       'host="server-01" AND id>100',
     );
-    await user.click(screen.getByRole("button", { name: /^Search$/ }));
+    expect(mocked.events).toHaveBeenCalledTimes(1);
+    expect(commit).not.toHaveBeenCalled();
+    await user.keyboard("{Enter}");
     await waitFor(() =>
       expect(mocked.events).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -56,6 +63,7 @@ describe("event filtering", () => {
         }),
       ),
     );
+    expect(screen.getByLabelText("Search query")).toHaveFocus();
   });
   it("shows a backend query validation error", async () => {
     mocked.events.mockRejectedValue(new Error("Unknown query field: password"));

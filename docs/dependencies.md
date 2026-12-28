@@ -11,3 +11,5 @@ Registry metadata was checked before installation on 2026-12-27. Cargo.lock and 
 - CSV decoding, SHA-256, schema validation and forms use csv, sha2, Zod and React Hook Form. Export temporary files use tempfile rather than predictable filenames.
 
 Dependencies are development/build downloads only. Production core operations contain no network client, external API adapter, shell plugin or AI dependencies. An npm audit result describes the registry advisories at test time, not a comprehensive security certification.
+
+- The import benchmark uses the existing locked `miniz_oxide` 0.8.9 as a development dependency for a [temporary DEFLATE layout experiment](performance-audit.md#storage-and-equivalence). Desktop event storage remains unchanged. Aggregate stage clocks are opt-in through `import-profile`. They require no telemetry or runtime service.

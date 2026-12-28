@@ -81,6 +81,10 @@ try {
   assert.equal((await invoke('get_database_status')).healthy, true);
   assert.equal((await invoke('get_dashboard', { filter: { from: null, to: null, severity: [], source: null } })).totalEvents, 0);
   const debugStartupMs = Math.round(performance.now() - launchedAt);
+  if (process.argv.includes('--profile')) {
+    const { profileDesktop } = await import('./desktop-profile.mjs');
+    await profileDesktop({ app, isolated, debugStartupMs, rpc, evaluate, navigate, click, nativeDialog, waitFor, bodyHas, invoke });
+  } else {
   const backup = path.join(isolated, 'empty-workspace.ttbackup');
   await navigate('/settings');
   await waitFor(() => click('Create backup'), 'database backup button');
@@ -404,6 +408,7 @@ try {
   const reportShot=await rpc('Page.captureScreenshot',{format:'png'});
   await writeFile(path.join(root,'target','desktop-reports.png'),Buffer.from(reportShot.data,'base64'));
   console.log(JSON.stringify({ status: 'passed', debugStartupMs, evtxImported: 7, evtxDuplicates: 7, platform: 'Windows/WebView2', imported: 4, searchMatches: 1, exported: 1, xmlImportedAfterRestore: 2, isolatedData: isolated, checks: ['native launch', 'empty persisted dashboard', 'native backup save', 'file picker', 'preview', 'field mapping queue', 'batch commit', 'event search', 'raw provenance', 'native CSV save', 'populated dashboard', 'confirmed restore', 'refreshed dashboard', 'XML preview, import and provenance', 'EVTX preview, import, reimport, source SHA-256, rendered XML and binary frame', 'alert review, rule versioning and reanalysis', 'indicator review, watchlist, related events and alerts, native JSON round trip', 'correlation, group focus and chronological observations', 'case creation, event bookmark, note, status, audit and timeline', 'evidence acquisition, case association, SHA-256, verified copy and manifest', 'offline ATT&CK matrix, historical alerts and severity', 'local feed validation, duplicates and analyst verdict preservation', 'nine report previews, native JSON save, provenance and completed job'] }, null, 2));
+  }
 } finally {
   socket?.close();
   app.kill();

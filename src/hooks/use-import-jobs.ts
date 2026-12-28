@@ -1,50 +1,71 @@
 import { useEffect, useRef } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { queryOptions, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../services/ipc";
 import { useImportStore } from "../stores/import-store";
 import type { ImportJob } from "../types/contracts";
 export function activeJob(job: ImportJob): boolean {
   return job.status === "pending" || job.status === "running";
 }
+const history = queryOptions({
+  queryKey: ["imports"],
+  queryFn: api.importJobs,
+  staleTime: 0,
+});
+
+// The persistent coordinator owns polling. An open history page subscribes
+// to the same data without running a second timer or invalidation effect.
 export function useImportJobs() {
-  const queued = useImportStore((state) => state.queue.length);
+  return useQuery({ ...history, refetchOnMount: false });
+}
+
+export function useImportMonitor() {
+  const queued = useImportStore(
+    (state) => state.queue.length > 0 && !state.queueError,
+  );
   const client = useQueryClient();
-  const previous = useRef<string | null>(null);
-  const pendingEvtx = useRef(new Set<string>());
+  const previous = useRef<ImportJob[] | undefined>(undefined);
+  const lastRefresh = useRef(Number.NEGATIVE_INFINITY);
   const result = useQuery({
-    queryKey: ["imports"],
-    queryFn: api.importJobs,
-    staleTime: 0,
+    ...history,
+    refetchIntervalInBackground: queued,
     refetchInterval: (query) =>
-      queued > 0 || query.state.data?.some(activeJob) ? 750 : false,
+      queued || query.state.data?.some(activeJob) ? 750 : false,
   });
   useEffect(() => {
     if (!result.data) return;
-    const signature = result.data
-      .map((job) => `${job.id}:${job.imported}:${job.status}`)
-      .join("|");
-    if (previous.current !== null && previous.current !== signature) {
-      void client.invalidateQueries({ queryKey: ["dashboard"] });
-      void client.invalidateQueries({ queryKey: ["events"] });
-      if (
-        result.data.some(
-          (job) => pendingEvtx.current.has(job.id) && job.finishedAt !== null,
-        )
-      ) {
-        void client.invalidateQueries({ queryKey: ["event"] });
-      }
-      void client.invalidateQueries({ queryKey: ["detection"] });
-      void client.invalidateQueries({ queryKey: ["indicators"] });
-      void client.invalidateQueries({ queryKey: ["attack"] });
-      void client.invalidateQueries({ queryKey: ["sources"] });
-      void client.invalidateQueries({ queryKey: ["database"] });
-    }
-    pendingEvtx.current = new Set(
-      result.data
-        .filter((job) => job.format === "evtx" && activeJob(job))
-        .map((job) => job.id),
+    const prior = previous.current;
+    previous.current = result.data;
+    if (!prior) return;
+    const byId = new Map(prior.map((job) => [job.id, job]));
+    const ended = result.data.filter(
+      (job) => !activeJob(job) && byId.get(job.id)?.status !== job.status,
     );
-    previous.current = signature;
+    const progressed = result.data.some(
+      (job) => job.imported > (byId.get(job.id)?.imported ?? 0),
+    );
+    // Keep progress responsive without rerunning seven families of queries
+    // for every batch. A terminal status always flushes partial results.
+    const now = performance.now();
+    if (!ended.length && (!progressed || now - lastRefresh.current < 5000))
+      return;
+    lastRefresh.current = now;
+    for (const family of [
+      "dashboard",
+      "events",
+      "detection",
+      "indicators",
+      "attack",
+      "sources",
+      "database",
+    ]) {
+      void client.invalidateQueries(
+        { queryKey: [family] },
+        { cancelRefetch: ended.length > 0 },
+      );
+    }
+    if (ended.some((job) => job.format === "evtx")) {
+      void client.invalidateQueries({ queryKey: ["event"] });
+    }
   }, [result.data, client]);
   return result;
 }

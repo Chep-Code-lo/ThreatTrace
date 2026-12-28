@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
+import { pageGcTime } from "../../app/query-client";
 import { useSearchParams } from "react-router-dom";
 import {
   ArrowDown,
@@ -36,6 +37,14 @@ function parseTime(value: string | null): number | null {
 export default function EventsPage() {
   const [params, setParams] = useSearchParams();
   const search = params.get("q") ?? "";
+  const searchBox = useRef<HTMLInputElement>(null);
+  // Keep drafts in the form until submission. Sync URL navigation without
+  // remounting the input or rendering the table for each keystroke.
+  useEffect(() => {
+    if (searchBox.current && searchBox.current.value !== search) {
+      searchBox.current.value = search;
+    }
+  }, [search]);
   const scopeKey = JSON.stringify([
     search,
     params.get("severity"),
@@ -43,7 +52,6 @@ export default function EventsPage() {
     params.get("from"),
     params.get("to"),
   ]);
-  const [input, setInput] = useState(search);
   const [cursorState, setCursorState] = useState<{
     scope: string;
     cursors: number[];
@@ -80,6 +88,9 @@ export default function EventsPage() {
   };
   const events = useQuery({
     queryKey: ["events", request],
+    gcTime: pageGcTime(
+      params.size === 0 && request.cursor === null && direction === "desc",
+    ),
     queryFn: () => api.events(request),
   });
   const exported = useMutation({
@@ -92,9 +103,6 @@ export default function EventsPage() {
       ),
   });
   const cancelExport = useMutation({ mutationFn: api.cancelExport });
-  useEffect(() => {
-    setInput(search);
-  }, [search]);
   const columns = useMemo<ColumnDef<EventSummary>[]>(
     () => [
       {
@@ -209,8 +217,9 @@ export default function EventsPage() {
         className="search-form"
         onSubmit={(e) => {
           e.preventDefault();
+          const input = searchBox.current?.value.trim();
           const next = new URLSearchParams(params);
-          if (input.trim()) next.set("q", input.trim());
+          if (input) next.set("q", input);
           else next.delete("q");
           setCursors([]);
           setParams(next);
@@ -218,9 +227,9 @@ export default function EventsPage() {
       >
         <Search size={18} />
         <input
+          ref={searchBox}
           aria-label="Search query"
-          value={input}
-          onChange={(e) => setInput(e.target.value)}
+          defaultValue={search}
           maxLength={2048}
           placeholder='Search events, or use host="workstation-01" AND severity=high'
         />

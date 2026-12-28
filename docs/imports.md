@@ -31,6 +31,8 @@ A logical record is at most 1 MiB, batches contain at most 1000 records and up t
 
 ## Binary Windows event logs
 
+The pinned renderer can substitute characters for damaged UTF-16. In the synthetic regression, an unpaired surrogate appears as an underscore. Only the original binary frame retains that exact code unit. The application preserves the frame alongside the rendered XML and rejects invalid normalized timestamps. See the [allocation and fidelity audit](performance-audit.md#residual-parser-limits).
+
 Select a saved, stable Windows EVTX file through the normal import picker or drop it on the desktop. An eight-byte `ElfFile\0` signature overrides a misleading extension. A conflicting explicit format or absent EVTX signature is rejected. Structural header or chunk damage fails the job while preserving earlier transactions. Complete empty logs are supported. The importer walks physical file order, validates EVTX v3 headers, checks CRCs where present, ignores zero-filled preallocation and avoids carving unallocated space. An incomplete nonzero chunk or missing declared chunk fails. The reader reports malformed BinXML as record errors and resumes when the parser can find a reliable boundary. It does not attempt forensic repair.
 
 ### Parser decision

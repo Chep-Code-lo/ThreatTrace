@@ -1,6 +1,50 @@
 # Release measurements
 
-## Binary EVTX ingestion · 2026-12-28
+## P12–P22 release comparison · 2026-12-28
+
+See the [stage-by-stage timing, query plans, storage breakdown, bounds and reproduction instructions](performance-audit.md), [desktop measurements](desktop-performance.md) and [database recovery tests](recovery-testing.md). The historical P10 run below is separate.
+
+### Final source verification
+
+After compilation ended, the exact final core was rebuilt and timed against the same clean baseline. Three 10k pairs alternated the first executable. The 100k pair ran the final executable first and the baseline immediately afterwards. Windows Sandbox qualification overlapped. The full million-event run used the earlier optimized executable described below. The final 10k and 100k results should not be extrapolated to one million.
+
+| Mixed distribution | Import s | Events/s | Page P50 / P95 ms | Cancel ms | Peak WS / private MiB | CPU | SQLite bytes | DB open / preview ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 10k baseline, 3 runs | 15.51 | 644.69 | 8.37 / 9.78 | 48.05 | 20.27 / 12.93 | 4.42% | 31473664 | 581.54 / 1.09 |
+| 10k final, 3 runs | 5.96 | 1678.72 | 7.64 / 10.31 | 44.35 | 21.63 / 14.22 | 5.01% | 30920704 | 579.66 / 1.68 |
+| 100k baseline | 187.23 | 534.10 | 18.73 / 20.32 | 44.02 | 21.23 / 14.12 | 4.25% | 298975232 | 552.37 / 1.67 |
+| 100k final | 80.32 | 1245.07 | 17.58 / 19.15 | 40.82 | 23.02 / 15.93 | 4.92% | 293314560 | 485.11 / 1.74 |
+
+Median 10k throughput rose **2.60×**. The baseline range was 641.45–657.37 events/s and the final range was 1,672.97–1,758.07. The final 100k observation was **2.33×** baseline. Both crossed 1,000 events/s. The 10k page P95 increased by 0.53 ms. Memory peaks were higher on both sizes. The difference from the busier measurements below is why scheduling and repeat runs matter. See [individual measurements and executable digests](benchmark-evtx-windows.json).
+
+### Initial series under concurrent development load
+
+These release examples use the original mixed synthetic EVTX distribution and full automatic detection, IOC processing and persistence. The baseline was built from clean `11efe86`. The comparison build includes the new import writer, grouped analysis, schema 9 and resource controls. It predates a subsequent validation fix for duplicate and unsorted public ID lists and a compatibility correction for user-defined regex limits. The benchmark supplies increasing distinct IDs and the built-in rule set. The default production profile uses thin LTO and one code generation unit. Stage clocks were off. Timing includes 100 ms completion polling. The three-run and alternating sets show medians of each metric. Other rows are individual runs. Working set and private memory refer to the benchmark process. CPU is averaged over 18 logical processors for the entire process, including startup, queries and cancellation.
+
+| Mixed distribution | Import s | Events/s | Page P50 / P95 ms | Cancel ms | Peak WS / private MiB | CPU | SQLite bytes | DB open / preview ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 10k before, 3 runs | 15.31 | 653.25 | 7.99 / 9.36 | 48.99 | 20.36 / 12.87 | 4.33% | 31473664 | 492.05 / 1.19 |
+| 10k after, 3 runs | 8.06 | 1239.93 | 10.25 / 14.05 | 28.55 | 21.35 / 14.26 | 4.05% | 30920704 | 596.40 / 1.39 |
+| 10k alternating before, 5 runs | 19.91 | 502.21 | 14.93 / 27.26 | 50.05 | 20.13 / 12.64 | 3.14% | 31473664 | 640.00 / 1.26 |
+| 10k alternating after, 5 runs | 10.99 | 910.17 | 12.19 / 18.77 | 48.96 | 21.32 / 14.08 | 3.12% | 30920704 | 586.57 / 0.95 |
+| 100k before | 192.05 | 520.70 | 50.65 / 75.68 | 53.93 | 21.11 / 13.93 | 4.20% | 298975232 | 511.61 / 1.70 |
+| 100k after | 116.92 | 855.28 | 19.64 / 24.26 | 41.80 | 22.23 / 14.92 | 3.35% | 293314560 | 457.84 / 1.15 |
+| 1M before | 2234.20 | 447.59 | 113.56 / 142.11 | 32.90 | 22.52 / 15.84 | 3.90% | 2983895040 | 790.44 / 1.16 |
+| 1M after | 1141.22 | 876.26 | 89.21 / 98.16 | 52.47 | 24.23 / 17.08 | 3.94% | 2926723072 | 262.05 / 0.58 |
+
+The initial 10k series ranged from 651.64 to 697.63 events/s before and 1,175.28 to 1,356.01 after. Alternating five pairs on a busy machine produced wider ranges of 302.40–624.39 and 709.66–1,117.79 events/s. The corresponding median ratios were 1.90× and 1.81×. The 100k observation was 1.64×. The twofold goal and 1,000 events/s were not sustained across these runs. The first 10k series had slower page reads after the change. The alternating series and 100k run had lower P95. The writer retained roughly 1 MiB more working set at 100k. Neither the timings nor memory samples are a throughput guarantee.
+
+On one million events, throughput increased **1.96×** and elapsed time fell **48.9%**. Both runs used the same 262,148,096-byte synthetic distribution. The timers overlapped for part of the experiment, so neither run was on an idle machine. First-page P95 fell 30.9%, the fresh database used 57,171,968 fewer bytes and cancellation latency increased from 32.90 to 52.47 ms. CPU time across the whole child process fell from 1,655.67 to 898.83 seconds. Five-second samples between 60 seconds and one minute short of the measured import duration showed working sets of 19.08–22.33 MiB before (423 samples) and 20.68–23.82 MiB after (205 samples). Private bytes rose from 11.35–15.52 MiB to 12.93–16.97 MiB in those windows. These samples describe the process on one distribution. They do not establish an allocation ceiling.
+
+| Executable | SHA-256 |
+| --- | --- |
+| Baseline release example | `63FE2C5866079013668E454A17CA586E9C83BEAD28EB079E5D2F948D1C062003` |
+| Final verification example | `5B61E54FDBBDFFB98792840130095D4ABDD5CC987719F027612ED72FD45767F1` |
+| Optimized release example | `3894B79DA8070B94375D7355987B4271B159B81024D4BF8337CE853F3E602F53` |
+| Baseline with opt-in stage clocks | `A7DA14E36EEF73287AA47C9C2533703EBF9BF89C979F3CB6C6C43B05D634A568` |
+| Optimized with opt-in stage clocks | `93561517B1FAA5901988EC2E8094F9281552FF6F5819F3FAA7CA7D4249EC58E2` |
+
+## Historical P10 binary EVTX ingestion · 2026-12-28
 
 Windows 11 Pro 10.0.26300, Intel Core Ultra 5 125H, 18 logical processors, 33,832,394,752 bytes of RAM, Rust 1.100.1. Optimized builds of the portable example ran on the shared desktop while other builds were in progress. The first measurement predates final analysis worker changes. The subsequent three dataset sizes used the same rebuilt example with the projection and worker fixes. Background load varied across runs. No causal comparison or speedup can be inferred from these samples or the historical direct-insert workload below.
 

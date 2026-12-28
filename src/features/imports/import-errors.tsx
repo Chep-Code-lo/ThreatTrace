@@ -12,7 +12,7 @@ export function ImportErrors({
   onClose: () => void;
 }) {
   const errors = useQuery({
-    queryKey: ["import-errors", job?.id],
+    queryKey: ["import-errors", job?.id, job?.finishedAt],
     queryFn: () => api.importErrors(job?.id ?? ""),
     enabled: !!job && job.failed > 0,
   });

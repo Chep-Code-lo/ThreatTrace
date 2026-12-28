@@ -469,13 +469,111 @@ fn batches_cancel_before_commit_and_never_schedule_analysis() -> Result<()> {
     let token = CancellationToken::new();
     token.cancel();
     assert!(matches!(
-        db.commit_import_batch(&mut job, &batch, &[], 100, true, &token),
+        db.import_writer()?
+            .commit_import_batch(&mut job, &batch, &[], 100, true, &token),
         Err(CoreError::Cancelled)
     ));
     assert_eq!(db.query_events(&EventQuery::default())?.total, 0);
     assert!(matches!(
-        db.analyze_import_ids(&[1], &token),
+        db.analyze_import_ids(&mut *db.connect()?, &[1], &token),
         Err(CoreError::Cancelled)
     ));
+    Ok(())
+}
+
+#[test]
+fn rendered_fields_and_large_binxml_keep_original_allocation_and_bounds() -> Result<()> {
+    let token = CancellationToken::new();
+    let dir = tempfile::tempdir()?;
+    let path = fixture_file(&dir, "large-field.evtx", &expanded_fixture(32));
+    let mut seen = 0;
+    walk_records(&path, ImportFormat::Evtx, &token, |record| {
+        let original = record.raw.as_ptr();
+        let event = normalize_record(
+            record,
+            "fixture",
+            &FieldMapping::default(),
+            ImportFormat::Evtx,
+        )
+        .unwrap();
+        assert_eq!(event.raw.as_ptr(), original);
+        assert!(event.raw.len() > 700_000 && event.raw.len() <= MAX_RECORD_BYTES);
+        assert!(event.evtx.as_ref().unwrap().bytes.len() < 65536);
+        assert_eq!(event.fields["EventRecordID"], "9007199254740993");
+        seen += 1;
+        Ok(true)
+    })?;
+    assert_eq!(seen, 1);
+    let too_large = format!(
+        "<Event><Data>{}</Data></Event>",
+        "x".repeat(MAX_RECORD_BYTES)
+    );
+    assert!(xml::rendered_fields(&too_large, &token).is_err());
+    let nested = format!(
+        "<Event>{}data{}</Event>",
+        "<Data>".repeat(32),
+        "</Data>".repeat(32)
+    );
+    assert!(xml::rendered_fields(&nested, &token).is_err());
+    token.cancel();
+    assert!(matches!(
+        xml::rendered_fields("<Event/>", &token),
+        Err(CoreError::Cancelled)
+    ));
+    Ok(())
+}
+
+#[test]
+fn invalid_evtx_time_and_utf16_do_not_silently_change_evidence() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let message = "Synthetic -EncodedCommand indicator"
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes)
+        .collect::<Vec<_>>();
+    let at = SAMPLE
+        .windows(message.len())
+        .position(|w| w == message)
+        .unwrap();
+    // The synthetic template places its FILETIME immediately before Message.
+    let mut invalid_time = SAMPLE.to_vec();
+    invalid_time[at - 8..at].fill(255);
+    fix_checksums(&mut invalid_time);
+    let path = fixture_file(&dir, "bad-time.evtx", &invalid_time);
+    let preview = preview(&path, &options())?;
+    assert!(!preview.errors.is_empty());
+    assert!(preview
+        .records
+        .iter()
+        .all(|v| v["EventRecordID"] != "9007199254740993"));
+
+    let mut invalid_text = SAMPLE.to_vec();
+    invalid_text[at..at + 2].copy_from_slice(&0xd800_u16.to_le_bytes());
+    fix_checksums(&mut invalid_text);
+    let path = fixture_file(&dir, "bad-text.evtx", &invalid_text);
+    let mut seen = 0;
+    walk_records(
+        &path,
+        ImportFormat::Evtx,
+        &CancellationToken::new(),
+        |record| {
+            seen += 1;
+            if record.record_number == 1 {
+                assert!(record.error.is_none());
+                // evtx 0.18 renders an unpaired surrogate as an underscore.
+                // Only the stored frame can recover the original code unit.
+                assert_eq!(
+                    record.fields.as_ref().unwrap()["Message"],
+                    "_ynthetic -EncodedCommand indicator"
+                );
+                let frame = record.evtx.unwrap();
+                assert_eq!(
+                    frame.bytes,
+                    invalid_text[FIRST..FIRST + length(&invalid_text, FIRST)]
+                );
+            }
+            Ok(true)
+        },
+    )?;
+    assert_eq!(seen, 7);
     Ok(())
 }

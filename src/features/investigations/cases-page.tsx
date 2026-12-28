@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { pageGcTime } from "../../app/query-client";
 import { useSearchParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import type { ColumnDef } from "@tanstack/react-table";
@@ -68,6 +69,9 @@ export default function CasesPage() {
   };
   const list = useQuery({
     queryKey: ["cases", "list", request],
+    gcTime: pageGcTime(
+      !query && !severity && !status && request.cursor === null,
+    ),
     queryFn: () => api.investigations(request),
     enabled: !id,
   });

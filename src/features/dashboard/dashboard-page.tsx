@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
+import { pageGcTime } from "../../app/query-client";
 import { useNavigate } from "react-router-dom";
 import {
   ArrowRight,
@@ -34,6 +35,7 @@ export default function DashboardPage() {
   const sources = useSources();
   const dashboard = useQuery({
     queryKey: ["dashboard", filter],
+    gcTime: pageGcTime(filter === defaultDashboardFilter),
     queryFn: () => api.dashboard(filter),
   });
   function explore(severity?: Severity, source?: string) {

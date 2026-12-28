@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { pageGcTime } from "../../app/query-client";
 import { Link, useSearchParams } from "react-router-dom";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import type { ColumnDef } from "@tanstack/react-table";
@@ -61,6 +62,7 @@ export default function EvidencePage() {
   const request = { query, cursor: pages.at(-1) ?? null, limit: 25 };
   const list = useQuery({
     queryKey: ["evidence", "list", request],
+    gcTime: pageGcTime(!query && request.cursor === null),
     queryFn: () => api.evidence(request),
     staleTime: 0,
   });
@@ -72,15 +74,16 @@ export default function EvidencePage() {
       state.data?.some((j) => !j.finishedAt) ? 750 : false,
   });
   const next = list.data?.nextCursor;
-  const latest = useRef("");
+  const latest = useRef<string | null>(null);
   useEffect(() => {
     if (!jobs.data) return;
     const finished = jobs.data
       .filter((j) => j.finishedAt)
       .map((j) => j.id)
       .join(",");
-    if (finished !== latest.current) {
-      latest.current = finished;
+    const changed = latest.current !== null && finished !== latest.current;
+    latest.current = finished;
+    if (changed) {
       void client.invalidateQueries({ queryKey: ["evidence", "list"] });
       void client.invalidateQueries({ queryKey: ["evidence", "detail"] });
       void client.invalidateQueries({ queryKey: ["cases"] });

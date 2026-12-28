@@ -61,7 +61,7 @@ pub(super) fn suggest_mapping(fields: &[String], current: &FieldMapping) -> Fiel
 }
 
 pub(super) fn normalize(
-    raw: &str,
+    raw: &mut String,
     number: u64,
     source: &str,
     mapping: &FieldMapping,
@@ -74,7 +74,7 @@ pub(super) fn normalize(
         None => match format {
             ImportFormat::Json | ImportFormat::Jsonl => serde_json::from_str(raw)?,
             ImportFormat::Syslog => parse_syslog(raw)?,
-            ImportFormat::Text => json!({"message": raw}),
+            ImportFormat::Text => json!({"message": raw.as_str()}),
             ImportFormat::Xml | ImportFormat::Evtx => {
                 return Err(CoreError::Validation(
                     "XML event could not be decoded".into(),
@@ -105,7 +105,7 @@ pub(super) fn normalize(
         .filter(|value| {
             !value.is_null() && !value.as_str().is_some_and(|text| text.trim().is_empty())
         })
-        .map(parse_timestamp)
+        .map(|value| crate::timed!(Timestamp, parse_timestamp(value)))
         .transpose()?;
     if windows && mapping.severity.as_deref() == Some("Level") && !object.contains_key("Level") {
         return Err(CoreError::Validation(
@@ -185,15 +185,18 @@ pub(super) fn normalize(
             .map(|kind| format!("Event {kind}"))
             .unwrap_or_else(|| "Structured event".to_owned())
     });
-    let fingerprint = match (windows, &frame) {
-        (true, Some(frame)) => super::evtx::fingerprint(frame, raw),
-        (false, None) => format!("{:x}", Sha256::digest(raw.as_bytes())),
-        _ => {
-            return Err(CoreError::Validation(
-                "Record format and binary frame disagree".into(),
-            ))
+    let fingerprint = crate::timed!(
+        Fingerprint,
+        match (windows, &frame) {
+            (true, Some(frame)) => super::evtx::fingerprint(frame, raw),
+            (false, None) => format!("{:x}", Sha256::digest(raw.as_bytes())),
+            _ => {
+                return Err(CoreError::Validation(
+                    "Record format and binary frame disagree".into(),
+                ));
+            }
         }
-    };
+    );
     Ok(NewEvent {
         evtx: frame,
         timestamp,
@@ -205,7 +208,7 @@ pub(super) fn normalize(
         source_ip,
         destination_ip,
         message,
-        raw: raw.to_owned(),
+        raw: std::mem::take(raw),
         fields,
         fingerprint,
         record_number: number,
@@ -440,9 +443,9 @@ mod tests {
 
     #[test]
     fn normalizes_offset_and_epochs_without_fabricating_missing_time() {
-        let normalize_raw = |raw| {
+        let normalize_raw = |raw: &str| {
             normalize(
-                raw,
+                &mut raw.to_owned(),
                 1,
                 "fixture",
                 &FieldMapping::default(),
@@ -481,7 +484,7 @@ mod tests {
     #[test]
     fn syslog_retains_unknown_year_and_parses_structured_escaping() {
         let classic = normalize(
-            "<34>Oct 11 22:14:15 host sshd: Failed login",
+            &mut "<34>Oct 11 22:14:15 host sshd: Failed login".to_owned(),
             1,
             "syslog",
             &FieldMapping::default(),
@@ -494,7 +497,7 @@ mod tests {
         assert_eq!(classic.host.as_deref(), Some("host"));
         assert_eq!(classic.severity, Severity::Critical);
         assert_eq!(classic.message, "sshd: Failed login");
-        let modern = normalize(r#"<165>1 2025-01-01T00:00:00Z host app 42 login [meta key="escaped\]value"] Login failed"#, 1, "syslog", &FieldMapping::default(), ImportFormat::Syslog, None, None).unwrap();
+        let modern = normalize(&mut r#"<165>1 2025-01-01T00:00:00Z host app 42 login [meta key="escaped\]value"] Login failed"#.to_owned(), 1, "syslog", &FieldMapping::default(), ImportFormat::Syslog, None, None).unwrap();
         assert_eq!(modern.message, "Login failed");
         assert!(modern.timestamp.is_some());
     }
@@ -507,7 +510,7 @@ mod tests {
             ..Default::default()
         };
         let event = normalize(
-            r#"{"device":"workstation","detail":"message"}"#,
+            &mut r#"{"device":"workstation","detail":"message"}"#.to_owned(),
             1,
             "file",
             &mapping,
@@ -518,7 +521,7 @@ mod tests {
         .unwrap();
         assert_eq!(event.host.as_deref(), Some("workstation"));
         assert!(normalize(
-            r#"{"detail":"message"}"#,
+            &mut r#"{"detail":"message"}"#.to_owned(),
             1,
             "file",
             &mapping,
@@ -528,7 +531,7 @@ mod tests {
         )
         .is_err());
         assert!(normalize(
-            r#"{"source_ip":"999.1.2.3"}"#,
+            &mut r#"{"source_ip":"999.1.2.3"}"#.to_owned(),
             1,
             "file",
             &FieldMapping::default(),
@@ -538,7 +541,7 @@ mod tests {
         )
         .is_err());
         assert!(normalize(
-            &format!(r#"{{"host":"{}"}}"#, "x".repeat(257)),
+            &mut format!(r#"{{"host":"{}"}}"#, "x".repeat(257)),
             1,
             "file",
             &FieldMapping::default(),

@@ -6,7 +6,11 @@ use crate::{
 };
 use rusqlite::params;
 use serde_json::{json, Value};
-use std::time::Instant;
+use std::{collections::HashMap, time::Instant};
+struct RuleSet {
+    definitions: Vec<RuleDefinition>,
+    patterns: rules::Patterns,
+}
 use tokio_util::sync::CancellationToken;
 #[derive(Clone)]
 pub struct AnalysisService {
@@ -38,9 +42,15 @@ impl AnalysisService {
                 0,
                 move |context| {
                     let mut counts = AnalysisCounts::default();
-                    let rules = db.enabled_rules()?;
+                    let mut connection = db.connect()?;
+                    let rules = db.enabled_rules(&connection)?;
                     db.visit_analysis_ids(&query, &context, |ids| {
-                        let result = db.analyze_with_rules(ids, &rules, &context.cancellation)?;
+                        let result = db.analyze_with_rules(
+                            &mut connection,
+                            ids,
+                            &rules,
+                            &context.cancellation,
+                        )?;
                         counts.events += result.events;
                         counts.alerts += result.alerts;
                         counts.iocs += result.iocs;
@@ -55,10 +65,12 @@ impl AnalysisService {
 impl Database {
     /// Analyze only committed original event IDs; extraction never changes existing verdicts.
     pub fn analyze_event_ids(&self, ids: &[i64]) -> Result<AnalysisCounts> {
-        self.analyze_import_ids(ids, &CancellationToken::new())
+        let mut connection = self.connect()?;
+        self.analyze_import_ids(&mut connection, ids, &CancellationToken::new())
     }
     pub(crate) fn analyze_import_ids(
         &self,
+        connection: &mut rusqlite::Connection,
         ids: &[i64],
         token: &CancellationToken,
     ) -> Result<AnalysisCounts> {
@@ -73,39 +85,62 @@ impl Database {
         if ids.is_empty() {
             return Ok(AnalysisCounts::default());
         }
-        self.analyze_with_rules(ids, &self.enabled_rules()?, token)
+        let rules = self.enabled_rules(connection)?;
+        self.analyze_with_rules(connection, ids, &rules, token)
     }
-    fn enabled_rules(&self) -> Result<Vec<RuleDefinition>> {
+    fn enabled_rules(&self, connection: &rusqlite::Connection) -> Result<RuleSet> {
+        #[cfg(feature = "import-profile")]
+        let _timer = crate::profile::Stage::RuleLoad.start();
         let rules = self
-            .list_rules()?
+            .rules_on(connection)?
             .into_iter()
             .filter(|r| r.definition.enabled)
             .map(|r| r.definition)
             .collect::<Vec<_>>();
+        let mut patterns = rules::Patterns::default();
         for rule in &rules {
-            rules::validate_rule(rule)?;
+            patterns.validate(rule)?;
         }
-        Ok(rules)
+        Ok(RuleSet {
+            definitions: rules,
+            patterns,
+        })
     }
     fn analyze_with_rules(
         &self,
+        connection: &mut rusqlite::Connection,
         ids: &[i64],
-        rules: &[RuleDefinition],
+        snapshot: &RuleSet,
         token: &CancellationToken,
     ) -> Result<AnalysisCounts> {
         if token.is_cancelled() {
             return Err(CoreError::Cancelled);
         }
-        let mut connection = self.connect()?;
+        let rules = &snapshot.definitions;
         let mut counts = AnalysisCounts::default();
         let columns = crate::db::SUMMARY_COLUMNS.replace("substr(e.message,1,4096)", "e.message");
         let projection = format!(
-            "SELECT {columns},e.fields FROM events e WHERE e.id IN (?,?,?,?,?) ORDER BY e.id"
+            "SELECT {columns},e.fields FROM events e WHERE e.id IN (SELECT value FROM json_each(?1)) ORDER BY e.id"
         );
-        // Keep the same cancellation and commit boundaries. Accumulate metrics
-        // per transaction so each rule touches SQLite only once per batch.
+        // Bound the write window without materializing 64 event details. A cancelled
+        // group rolls back observations, alerts and counters together. Earlier
+        // committed groups, and the original import batch, remain intact.
         let mut stats = vec![(0_i64, 0_i64); rules.len()];
-        for batch in ids.chunks(5) {
+        // Imports and rescans are already in strict ID order. Keep the original
+        // five-ID ORDER BY groups for out-of-order public requests, and reject
+        // repeated IDs before the first write even across group boundaries.
+        let group_size = if ids.windows(2).all(|w| w[0] < w[1]) {
+            64
+        } else {
+            let mut seen = std::collections::HashSet::with_capacity(ids.len());
+            if ids.iter().any(|id| !seen.insert(*id)) {
+                return Err(CoreError::Validation(
+                    "Analysis requires distinct, existing event IDs.".into(),
+                ));
+            }
+            5
+        };
+        for batch in ids.chunks(group_size) {
             stats.fill((0, 0));
             if token.is_cancelled() {
                 return Err(CoreError::Cancelled);
@@ -113,24 +148,32 @@ impl Database {
             let tx =
                 connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
             {
-                // No raw records or binary frames are needed for analysis. Five
-                // IDs share one prepared cursor and each row is consumed in turn.
+                // Bind only integer IDs. Consume normalized projections one at a time.
                 let mut statement = tx.prepare_cached(&projection)?;
-                let mut params = [0i64; 5];
-                params[..batch.len()].copy_from_slice(batch);
-                let mut rows = statement.query(params)?;
+                let mut rows = statement.query([serde_json::to_string(batch)?])?;
                 let mut found = 0;
+                // Immutable IDs are valid only inside this writer transaction.
+                // Never cache verdicts, observations or source updates.
+                let mut known_iocs = HashMap::new();
                 while let Some(row) = rows.next()? {
                     if token.is_cancelled() {
                         return Err(CoreError::Cancelled);
                     }
                     found += 1;
+                    #[cfg(feature = "import-profile")]
+                    let project = crate::profile::Stage::AnalysisProject.start();
                     let event = crate::db::event_row(row)?;
                     let id = &event.id;
                     let mut data: Value = serde_json::from_str(&row.get::<_, String>(12)?)?;
                     let map = data.as_object_mut().ok_or_else(|| {
                         CoreError::Validation("Event fields must be structured".into())
                     })?;
+                    const MAX_TEXT: usize = 4 * 1024 * 1024;
+                    if event.message.len() > MAX_TEXT {
+                        return Err(CoreError::Validation(
+                            "Event analysis text exceeds 4 MiB".into(),
+                        ));
+                    }
                     let mut text = event.message.clone();
                     for value in map.values() {
                         let values = match value {
@@ -138,6 +181,11 @@ impl Database {
                             single => std::slice::from_ref(single),
                         };
                         for value in values.iter().filter_map(Value::as_str) {
+                            if value.len() >= MAX_TEXT - text.len() {
+                                return Err(CoreError::Validation(
+                                    "Event analysis text exceeds 4 MiB".into(),
+                                ));
+                            }
                             text.push('\n');
                             text.push_str(value);
                         }
@@ -145,26 +193,34 @@ impl Database {
                     if let Value::Object(typed) = serde_json::to_value(&event)? {
                         map.extend(typed);
                     }
-                    if text.len() > 4 * 1024 * 1024 {
-                        return Err(CoreError::Validation(
-                            "Event analysis text exceeds 4 MiB".into(),
-                        ));
-                    }
-                    let extracted = super::extract_iocs(&text);
+                    #[cfg(feature = "import-profile")]
+                    drop(project);
+                    let extracted = crate::timed!(ExtractIocs, super::extract_iocs(&text));
+                    #[cfg(feature = "import-profile")]
+                    let persist = crate::profile::Stage::PersistIocs.start();
                     let now = chrono::Utc::now().timestamp_millis();
                     let mut linked = Vec::new();
-                    for (kind, value) in extracted {
+                    for indicator in extracted {
                         if token.is_cancelled() {
                             return Err(CoreError::Cancelled);
                         }
-                        let added = tx.prepare_cached(
+                        let ioc_id: i64 = if let Some(&id) = known_iocs.get(&indicator) {
+                            id
+                        } else {
+                            let (kind, value) = &indicator;
+                            let added = tx.prepare_cached(
                             "INSERT OR IGNORE INTO iocs(kind,value,verdict,reputation,confidence,tags,watchlist,first_seen,last_seen)
                              VALUES(?,?,'unknown','Unassessed',0,'[]',0,?,?)"
                         )?.execute(params![kind, value, now, now])?;
-                        counts.iocs += added as u64;
-                        let ioc_id: i64 = tx
-                            .prepare_cached("SELECT id FROM iocs WHERE kind=? AND value=?")?
-                            .query_row(params![kind, value], |r| r.get(0))?;
+                            counts.iocs += added as u64;
+                            let ioc_id: i64 = tx
+                                .prepare_cached("SELECT id FROM iocs WHERE kind=? AND value=?")?
+                                .query_row(params![kind, value], |r| r.get(0))?;
+                            if known_iocs.len() < 256 {
+                                known_iocs.insert(indicator, ioc_id);
+                            }
+                            ioc_id
+                        };
                         let observed = tx.prepare_cached(
                             "INSERT OR IGNORE INTO ioc_observations(ioc_id,event_id,observed_at) VALUES(?,?,?)"
                         )?.execute(params![ioc_id, id, event.timestamp.unwrap_or(event.ingested_at)])?;
@@ -185,14 +241,23 @@ impl Database {
                          WHERE o.event_id=? AND i.verdict='malicious'",
                         )?
                         .query_row([id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+                    #[cfg(feature = "import-profile")]
+                    drop(persist);
                     for (rule, (matches, micros)) in rules.iter().zip(&mut stats) {
+                        #[cfg(feature = "import-profile")]
+                        let detect = crate::profile::Stage::Detect.start();
                         let started = Instant::now();
                         let mut evidence = vec![*id];
                         let mut matched = rule
                             .log_source
                             .as_ref()
                             .is_none_or(|source| source == &event.source)
-                            && rules::matches(&rule.condition, &data, malicious, malicious_hash);
+                            && snapshot.patterns.matches(
+                                &rule.condition,
+                                &data,
+                                malicious,
+                                malicious_hash,
+                            );
                         if matched {
                             if let Some(aggregation) = &rule.aggregation {
                                 matched = false;
@@ -252,7 +317,7 @@ impl Database {
                                             {
                                                 object.extend(typed);
                                             }
-                                            if rules::matches(
+                                            if snapshot.patterns.matches(
                                                 &rule.condition,
                                                 &fields,
                                                 row.get(13)?,
@@ -271,9 +336,13 @@ impl Database {
                             }
                         }
                         let elapsed = started.elapsed().as_micros().min(i64::MAX as u128) as i64;
+                        #[cfg(feature = "import-profile")]
+                        drop(detect);
                         *matches += i64::from(matched);
                         *micros = micros.saturating_add(elapsed);
                         if matched {
+                            #[cfg(feature = "import-profile")]
+                            let _timer = crate::profile::Stage::PersistAlerts.start();
                             let inserted = tx.prepare_cached(
                                 "INSERT OR IGNORE INTO alerts(event_id,rule_id,rule_version,title,description,severity,confidence,evidence_event_ids,created_at)
                                  VALUES(?,?,?,?,?,?,?,?,?)"
@@ -312,6 +381,8 @@ impl Database {
                 return Err(CoreError::Cancelled);
             }
             {
+                #[cfg(feature = "import-profile")]
+                let _timer = crate::profile::Stage::RuleMetrics.start();
                 let mut update = tx.prepare_cached(
                     "UPDATE detection_rules SET executions=executions+?,matches=matches+?,elapsed_micros=elapsed_micros+? WHERE id=?"
                 )?;
@@ -322,7 +393,7 @@ impl Database {
                     update.execute(params![batch.len() as i64, matches, micros, rule.id])?;
                 }
             }
-            tx.commit()?;
+            crate::timed!(AnalysisCommit, tx.commit())?;
         }
         self.invalidate()?;
         Ok(counts)

@@ -4,11 +4,11 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
 import { api, desktopAvailable, errorMessage } from "../services/ipc";
 import { useImportStore } from "../stores/import-store";
-import { activeJob, useImportJobs } from "../hooks/use-import-jobs";
+import { activeJob, useImportMonitor } from "../hooks/use-import-jobs";
 import type { FileSelection, ImportJob } from "../types/contracts";
 /** Global bounded queue continues across navigation; only reviewed files enter it. */
 export function ImportCoordinator() {
-  const jobs = useImportJobs();
+  const jobs = useImportMonitor();
   const client = useQueryClient();
   const navigate = useNavigate();
   const queue = useImportStore((state) => state.queue);
@@ -59,15 +59,24 @@ export function ImportCoordinator() {
     )
       return;
     const store = useImportStore.getState();
-    if (store.starting) return;
+    // Zustand may publish the next queue item before the query observer's
+    // batched notification. Consult the synchronous cache in that gap.
+    const latest = client.getQueryData<ImportJob[]>(["imports"]);
+    if (store.starting || !latest || latest.filter(activeJob).length >= 2)
+      return;
     store.setStarting(true);
     void api
       .startImport(next.file.id, next.options)
-      .then((job) => {
-        client.setQueryData<ImportJob[]>(["imports"], (previous) => [
-          job,
-          ...(previous ?? []).filter((item) => item.id !== job.id),
-        ]);
+      .then(async (job) => {
+        // A history request started before enqueue must not erase the active
+        // job and stop polling before its first progress update.
+        await client.cancelQueries({ queryKey: ["imports"] });
+        client.setQueryData<ImportJob[]>(["imports"], (previous) =>
+          [job, ...(previous ?? []).filter((item) => item.id !== job.id)].slice(
+            0,
+            100,
+          ),
+        );
         useImportStore.getState().removeQueuedFile(next.file.id);
       })
       .catch((error) =>

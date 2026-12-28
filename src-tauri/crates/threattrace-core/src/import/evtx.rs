@@ -51,7 +51,7 @@ pub(super) fn walk(
     if before.0 < header.len() as u64 {
         return Err(invalid("Truncated EVTX file header. Expected 4096 bytes."));
     }
-    file.read_exact(&mut header)?;
+    crate::timed!(SourceRead, file.read_exact(&mut header))?;
     let parsed = EvtxFileHeader::from_bytes(&header)
         .map_err(|_| invalid("Invalid EVTX file header or signature."))?;
     if parsed.major_version != 3
@@ -64,7 +64,7 @@ pub(super) fn walk(
         ));
     }
     let mut hash = Sha256::new();
-    hash.update(header);
+    crate::timed!(SourceHash, hash.update(header));
     let settings = Arc::new(ParserSettings::new().indent(false).recover_records(false));
     let mut pos = header.len() as u64;
     let mut number = 0;
@@ -84,18 +84,18 @@ pub(super) fn walk(
             // increment. Only an entirely zero tail beyond all declared
             // chunks is padding. Hash it as part of the original file.
             let tail = &mut buffer[..(before.0 - pos) as usize];
-            file.read_exact(tail)?;
+            crate::timed!(SourceRead, file.read_exact(tail))?;
             if populated < u64::from(parsed.chunk_count) || tail.iter().any(|byte| *byte != 0) {
                 return Err(invalid(&format!("Truncated EVTX chunk at byte {pos}.")));
             }
-            hash.update(tail);
+            crate::timed!(SourceHash, hash.update(tail));
             break;
         }
-        file.read_exact(&mut buffer)?;
-        hash.update(&buffer);
+        crate::timed!(SourceRead, file.read_exact(&mut buffer))?;
+        crate::timed!(SourceHash, hash.update(&buffer));
         if buffer.iter().any(|b| *b != 0) {
             populated += 1;
-            let mut chunk = EvtxChunkData::new(buffer, true)
+            let mut chunk = crate::timed!(ChunkSetup, EvtxChunkData::new(buffer, true))
                 .map_err(|_| invalid(&format!("Invalid EVTX chunk or checksum at byte {pos}.")))?;
             let end = chunk.header.free_space_offset as usize;
             if chunk.header.header_size != 128
@@ -103,8 +103,7 @@ pub(super) fn walk(
             {
                 return Err(invalid("Invalid EVTX chunk boundaries."));
             }
-            let mut parsed = chunk
-                .parse(settings.clone())
+            let mut parsed = crate::timed!(ChunkSetup, chunk.parse(settings.clone()))
                 .map_err(|_| invalid("EVTX chunk could not be decoded."))?;
             let mut records = parsed.iter();
             let mut consumed = EVTX_CHUNK_HEADER_SIZE;
@@ -113,8 +112,11 @@ pub(super) fn walk(
                 check(token)?;
                 // Keep parser failures out of the host and never forward its
                 // diagnostic payload (which could include source data).
-                let Some(result) = catch_unwind(AssertUnwindSafe(|| records.next()))
-                    .map_err(|_| invalid("EVTX decoder stopped while reading a damaged record."))?
+                let Some(result) =
+                    crate::timed!(Decode, catch_unwind(AssertUnwindSafe(|| records.next())))
+                        .map_err(|_| {
+                            invalid("EVTX decoder stopped while reading a damaged record.")
+                        })?
                 else {
                     break;
                 };
@@ -187,7 +189,7 @@ fn decode(
         bytes: bytes.to_vec(),
     };
     check(token)?;
-    let rendered = catch_unwind(AssertUnwindSafe(|| record.into_xml()))
+    let rendered = crate::timed!(Render, catch_unwind(AssertUnwindSafe(|| record.into_xml())))
         .map_err(|_| invalid("EVTX renderer stopped on damaged input."))?
         .map_err(|_| invalid("Could not render EVTX BinXML within parser limits."))?;
     check(token)?;
@@ -195,10 +197,10 @@ fn decode(
     if raw.len() > MAX_RECORD_BYTES {
         return Err(invalid("Rendered EVTX record exceeds the 1 MiB limit."));
     }
-    let mut fields = xml::rendered_fields(&raw, token)?;
+    let mut fields = crate::timed!(XmlFields, xml::rendered_fields(&raw, token))?;
     fields["Evtx.HeaderRecordID"] = rendered.event_record_id.to_string().into();
     fields["Evtx.WrittenFiletime"] = rendered.filetime.0.to_string().into();
-    if super::json_bytes(&fields)? > MAX_RECORD_BYTES {
+    if crate::timed!(FieldsSize, super::json_bytes(&fields))? > MAX_RECORD_BYTES {
         return Err(invalid("Decoded EVTX fields exceed the 1 MiB limit."));
     }
     Ok(RawRecord {

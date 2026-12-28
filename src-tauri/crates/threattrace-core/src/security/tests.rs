@@ -218,3 +218,146 @@ fn indicator_exchange_is_atomic_bounded_and_preserves_sources() -> Result<()> {
     assert!(IocBatch::read(&file).is_err());
     Ok(())
 }
+
+#[test]
+fn batched_analysis_matches_single_events_and_refreshes_regex_and_verdicts() -> Result<()> {
+    use tokio_util::sync::CancellationToken;
+    let dir = tempfile::tempdir()?;
+    let one = Database::open(dir.path().join("one.db"))?;
+    let grouped = Database::open(dir.path().join("many.db"))?;
+    let ids = (1..=130).collect::<Vec<_>>();
+    for db in [&one, &grouped] {
+        seed(db, 130)?;
+        db.connect()?.execute(
+            "UPDATE events SET message=message||' Demo.Test 192.0.2.10'",
+            [],
+        )?;
+        let mut rule = db.get_rule("tt-encoded-command")?;
+        rule.id = "test-domain".into();
+        rule.condition = RuleCondition::Field {
+            field: "message".into(),
+            operator: "regex".into(),
+            value: r"demo\.test\b".into(),
+        };
+        db.save_rule(&rule)?;
+    }
+    // The comparison covers two complete write groups and a partial group.
+    let start = chrono::Utc::now().timestamp_millis();
+    for id in &ids {
+        one.analyze_event_ids(&[*id])?;
+    }
+    let mut writer = grouped.import_writer()?;
+    let token = CancellationToken::new();
+    let result = grouped.analyze_import_ids(&mut writer.connection, &ids, &token)?;
+    assert_eq!(result.events, 130);
+    assert_eq!(result.alerts, 131);
+    assert_eq!(result.iocs, 2);
+    let end = chrono::Utc::now().timestamp_millis();
+    let snapshot = |db: &Database| -> Result<Vec<String>> {
+        let conn = db.connect()?;
+        assert!(!conn
+            .prepare("SELECT 1 FROM alerts WHERE created_at NOT BETWEEN ?1 AND ?2")?
+            .exists([start, end])?);
+        let mut rows = Vec::new();
+        for query in [
+            "SELECT json_array(id,event_id,rule_id,rule_version,severity,confidence,evidence_event_ids,status) FROM alerts ORDER BY id",
+            "SELECT json_array(alert_id,ioc_id) FROM alert_iocs ORDER BY alert_id,ioc_id",
+            "SELECT json_array(id,kind,value,verdict) FROM iocs ORDER BY id",
+            "SELECT json_array(event_id,ioc_id,observed_at) FROM ioc_observations ORDER BY event_id,ioc_id",
+            "SELECT json_array(id,executions,matches) FROM detection_rules ORDER BY id",
+        ] {
+            let mut stmt=conn.prepare(query)?;
+            for row in stmt.query_map([],|r|r.get::<_,String>(0))? {rows.push(row?);}
+        }
+        Ok(rows)
+    };
+    assert_eq!(snapshot(&one)?, snapshot(&grouped)?);
+    let repeated = grouped.analyze_import_ids(&mut writer.connection, &ids, &token)?;
+    assert_eq!((repeated.alerts, repeated.iocs), (0, 0));
+    let mut rule = grouped.get_rule("test-domain")?;
+    rule.version += 1;
+    rule.condition = RuleCondition::Field {
+        field: "message".into(),
+        operator: "regex".into(),
+        value: "no matching address".into(),
+    };
+    grouped.save_rule(&rule)?;
+    let counters = || {
+        grouped
+            .connect()?
+            .query_row("SELECT sum(executions) FROM detection_rules", [], |r| {
+                r.get::<_, i64>(0)
+            })
+            .map_err(crate::CoreError::from)
+    };
+    let before = counters()?;
+    assert!(grouped.analyze_event_ids(&[2, 1, 2]).is_err());
+    let mut repeated_ids = ids.clone();
+    repeated_ids.push(1);
+    assert!(grouped.analyze_event_ids(&repeated_ids).is_err());
+    assert_eq!(counters()?, before);
+    assert_eq!(
+        grouped
+            .analyze_import_ids(&mut writer.connection, &[2, 1], &token)?
+            .alerts,
+        0
+    );
+    rule.version += 1;
+    rule.condition = RuleCondition::MaliciousIoc { hash_only: false };
+    grouped.save_rule(&rule)?;
+    grouped.connect()?.execute(
+        "UPDATE iocs SET verdict='malicious' WHERE value='192.0.2.10'",
+        [],
+    )?;
+    grouped.analyze_import_ids(&mut writer.connection, &[1], &token)?;
+    assert_eq!(
+        writer.connection.query_row(
+            "SELECT count(*) FROM alerts WHERE rule_id='test-domain' AND rule_version=3",
+            [],
+            |r| r.get::<_, i64>(0)
+        )?,
+        1
+    );
+    assert_eq!(
+        writer
+            .connection
+            .query_row("SELECT count(*) FROM ioc_observations", [], |r| r
+                .get::<_, i64>(0))?,
+        260
+    );
+    Ok(())
+}
+
+#[test]
+fn failed_analysis_group_rolls_back_observations_alerts_and_counts_together() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let db = Database::open(dir.path().join("rollback"))?;
+    seed(&db, 70)?;
+    let conn = db.connect()?;
+    conn.execute_batch(
+        "UPDATE events SET message='fixture.test';
+        CREATE TRIGGER fail_observation BEFORE INSERT ON ioc_observations WHEN NEW.event_id=67
+        BEGIN SELECT RAISE(ABORT,'injected failure'); END;",
+    )?;
+    let ids = (1..=70).collect::<Vec<_>>();
+    assert!(db.analyze_event_ids(&ids).is_err());
+    assert_eq!(
+        conn.query_row("SELECT count(*) FROM ioc_observations", [], |r| r
+            .get::<_, i64>(0))?,
+        64
+    );
+    assert_eq!(
+        conn.query_row("SELECT max(executions) FROM detection_rules", [], |r| r
+            .get::<_, i64>(0))?,
+        64
+    );
+    conn.execute_batch("DROP TRIGGER fail_observation")?;
+    db.analyze_event_ids(&ids)?;
+    assert_eq!(
+        conn.query_row("SELECT count(*) FROM ioc_observations", [], |r| r
+            .get::<_, i64>(0))?,
+        70
+    );
+    assert!(!conn.prepare("PRAGMA foreign_key_check")?.exists([])?);
+    Ok(())
+}

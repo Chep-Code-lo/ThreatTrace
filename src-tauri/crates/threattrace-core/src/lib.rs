@@ -1,4 +1,17 @@
 //! Portable offline application services; no WebView or network dependency.
+#[cfg(feature = "import-profile")]
+pub mod profile;
+
+// Each measured expression still runs exactly once without the optional feature.
+macro_rules! timed {
+    ($stage:ident, $expr:expr) => {{
+        #[cfg(feature = "import-profile")]
+        let _timer = $crate::profile::Stage::$stage.start();
+        $expr
+    }};
+}
+pub(crate) use timed;
+
 pub mod cases;
 pub mod db;
 pub mod error;

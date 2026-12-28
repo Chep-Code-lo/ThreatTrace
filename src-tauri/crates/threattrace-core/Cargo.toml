@@ -25,8 +25,14 @@ printpdf = { version = "0.14", default-features = false }
 quick-xml = "0.42"
 evtx = { version = "=0.18.0", default-features = false }
 
+[dev-dependencies]
+# Only the synthetic, offline storage experiment uses DEFLATE.
+miniz_oxide = "0.8"
+
 [features]
 default = []
+# Aggregate stage timings only for local release experiments.
+import-profile = []
 remote = ["dep:reqwest", "dep:keyring"]
 
 [dependencies.reqwest]

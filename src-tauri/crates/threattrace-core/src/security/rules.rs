@@ -1,6 +1,26 @@
 use super::models::*;
 use crate::{models::Severity, CoreError, Result};
 use serde_json::Value;
+use std::{borrow::Cow, collections::HashMap};
+
+/// A snapshot lasts one import batch or one explicitly requested rescan.
+/// Cap retained regex programs independently of the number of local rules.
+#[derive(Default)]
+pub(super) struct Patterns(HashMap<String, Option<regex::Regex>>);
+
+fn compile(value: &str, insensitive: bool) -> std::result::Result<regex::Regex, regex::Error> {
+    regex::RegexBuilder::new(value)
+        .case_insensitive(insensitive)
+        .size_limit(1024 * 1024)
+        .dfa_size_limit(1024 * 1024)
+        .build()
+}
+
+impl Patterns {
+    pub(super) fn validate(&mut self, rule: &RuleDefinition) -> Result<()> {
+        validate_with(rule, self)
+    }
+}
 pub fn field<'a>(event: &'a Value, name: &str) -> Option<&'a Value> {
     if let Some(value) = event.get(name) {
         return Some(value);
@@ -12,6 +32,9 @@ pub fn field<'a>(event: &'a Value, name: &str) -> Option<&'a Value> {
     Some(current)
 }
 pub fn validate_rule(rule: &RuleDefinition) -> Result<()> {
+    validate_with(rule, &mut Patterns::default())
+}
+fn validate_with(rule: &RuleDefinition, patterns: &mut Patterns) -> Result<()> {
     if rule.id.is_empty()
         || rule.id.len() > 128
         || !rule
@@ -35,7 +58,12 @@ pub fn validate_rule(rule: &RuleDefinition) -> Result<()> {
             "Rule metadata exceeds its allowed limits".into(),
         ));
     }
-    fn check(condition: &RuleCondition, depth: usize, count: &mut usize) -> Result<()> {
+    fn check(
+        condition: &RuleCondition,
+        depth: usize,
+        count: &mut usize,
+        patterns: &mut Patterns,
+    ) -> Result<()> {
         *count += 1;
         if depth > 16 || *count > 128 {
             return Err(CoreError::Validation(
@@ -50,10 +78,10 @@ pub fn validate_rule(rule: &RuleDefinition) -> Result<()> {
                     ));
                 }
                 for item in conditions {
-                    check(item, depth + 1, count)?;
+                    check(item, depth + 1, count, patterns)?;
                 }
             }
-            RuleCondition::Not { condition } => check(condition, depth + 1, count)?,
+            RuleCondition::Not { condition } => check(condition, depth + 1, count, patterns)?,
             RuleCondition::Field {
                 field,
                 operator,
@@ -78,21 +106,23 @@ pub fn validate_rule(rule: &RuleDefinition) -> Result<()> {
                 {
                     return Err(CoreError::Validation("Invalid field condition".into()));
                 }
-                if operator == "regex" {
-                    regex::RegexBuilder::new(value)
-                        .size_limit(1024 * 1024)
-                        .dfa_size_limit(1024 * 1024)
-                        .build()
-                        .map_err(|_| {
-                            CoreError::Validation("Invalid or oversized regular expression".into())
-                        })?;
+                if operator == "regex" && !patterns.0.contains_key(value) {
+                    // Preserve legacy admission limits. Unicode case folding can
+                    // make the matching program larger than the validated one.
+                    compile(value, false).map_err(|_| {
+                        CoreError::Validation("Invalid or oversized regular expression".into())
+                    })?;
+                    if patterns.0.len() < 8 {
+                        // A matching program over budget was a non-match before caching.
+                        patterns.0.insert(value.clone(), compile(value, true).ok());
+                    }
                 }
             }
             RuleCondition::MaliciousIoc { .. } => {}
         }
         Ok(())
     }
-    check(&rule.condition, 0, &mut 0)?;
+    check(&rule.condition, 0, &mut 0, patterns)?;
     if serde_json::to_vec(rule)?.len() > 32 * 1024 {
         return Err(CoreError::Validation(
             "A serialized rule cannot exceed 32 KiB.".into(),
@@ -112,66 +142,86 @@ pub fn validate_rule(rule: &RuleDefinition) -> Result<()> {
     }
     Ok(())
 }
-pub fn matches(
+fn matches(
     condition: &RuleCondition,
     event: &Value,
     malicious: bool,
     malicious_hash: bool,
 ) -> bool {
-    match condition {
-        RuleCondition::All { conditions } => conditions
-            .iter()
-            .all(|v| matches(v, event, malicious, malicious_hash)),
-        RuleCondition::Any { conditions } => conditions
-            .iter()
-            .any(|v| matches(v, event, malicious, malicious_hash)),
-        RuleCondition::Not { condition } => !matches(condition, event, malicious, malicious_hash),
-        RuleCondition::MaliciousIoc { hash_only } => {
-            if *hash_only {
-                malicious_hash
-            } else {
-                malicious
+    Patterns::default().matches(condition, event, malicious, malicious_hash)
+}
+
+impl Patterns {
+    pub(super) fn matches(
+        &self,
+        condition: &RuleCondition,
+        event: &Value,
+        malicious: bool,
+        malicious_hash: bool,
+    ) -> bool {
+        match condition {
+            RuleCondition::All { conditions } => conditions
+                .iter()
+                .all(|v| self.matches(v, event, malicious, malicious_hash)),
+            RuleCondition::Any { conditions } => conditions
+                .iter()
+                .any(|v| self.matches(v, event, malicious, malicious_hash)),
+            RuleCondition::Not { condition } => {
+                !self.matches(condition, event, malicious, malicious_hash)
             }
-        }
-        RuleCondition::Field {
-            field: name,
-            operator,
-            value,
-        } => {
-            let actual = field(event, name);
-            if operator == "exists" {
-                return actual.is_some_and(|v| !v.is_null() && v.as_str() != Some(""));
+            RuleCondition::MaliciousIoc { hash_only } => {
+                if *hash_only {
+                    malicious_hash
+                } else {
+                    malicious
+                }
             }
-            let text = actual
-                .map(|v| {
-                    v.as_str()
-                        .map(str::to_owned)
-                        .unwrap_or_else(|| v.to_string())
-                })
-                .unwrap_or_default();
-            let lhs = text.to_lowercase();
-            let rhs = value.to_lowercase();
-            match operator.as_str() {
-                "contains" => lhs.contains(&rhs),
-                "equals" => lhs == rhs,
-                "starts_with" => lhs.starts_with(&rhs),
-                "ends_with" => lhs.ends_with(&rhs),
-                "regex" => regex::RegexBuilder::new(value)
-                    .case_insensitive(true)
-                    .size_limit(1024 * 1024)
-                    .dfa_size_limit(1024 * 1024)
-                    .build()
-                    .is_ok_and(|v| v.is_match(&text)),
-                "gt" | "gte" | "lt" | "lte" => match (text.parse::<f64>(), value.parse::<f64>()) {
-                    (Ok(a), Ok(b)) if a.is_finite() && b.is_finite() => match operator.as_str() {
-                        "gt" => a > b,
-                        "gte" => a >= b,
-                        "lt" => a < b,
-                        _ => a <= b,
+            RuleCondition::Field {
+                field: name,
+                operator,
+                value,
+            } => {
+                let actual = field(event, name);
+                if operator == "exists" {
+                    return actual.is_some_and(|v| !v.is_null() && v.as_str() != Some(""));
+                }
+                let text = actual
+                    .map(|v| {
+                        v.as_str()
+                            .map(Cow::Borrowed)
+                            .unwrap_or_else(|| Cow::Owned(v.to_string()))
+                    })
+                    .unwrap_or_default();
+                match operator.as_str() {
+                    "contains" | "equals" | "starts_with" | "ends_with" => {
+                        let lhs = text.to_lowercase();
+                        let rhs = value.to_lowercase();
+                        match operator.as_str() {
+                            "contains" => lhs.contains(&rhs),
+                            "equals" => lhs == rhs,
+                            "starts_with" => lhs.starts_with(&rhs),
+                            _ => lhs.ends_with(&rhs),
+                        }
+                    }
+                    "regex" => match self.0.get(value) {
+                        Some(regex) => regex.as_ref().is_some_and(|r| r.is_match(&text)),
+                        None => compile(value, true).is_ok_and(|regex| regex.is_match(&text)),
                     },
+                    "gt" | "gte" | "lt" | "lte" => {
+                        match (text.parse::<f64>(), value.parse::<f64>()) {
+                            (Ok(a), Ok(b)) if a.is_finite() && b.is_finite() => {
+                                match operator.as_str() {
+                                    "gt" => a > b,
+                                    "gte" => a >= b,
+                                    "lt" => a < b,
+                                    _ => a <= b,
+                                }
+                            }
+                            _ => false,
+                        }
+                    }
                     _ => false,
-                },
-                _ => false,
+                }
             }
         }
     }

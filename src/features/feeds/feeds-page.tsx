@@ -63,12 +63,13 @@ export default function FeedsPage() {
     mutationFn: api.cancelFeed,
     onSuccess: () => jobs.refetch(),
   });
-  const previous = useRef("");
+  const previous = useRef<string | null>(null);
   useEffect(() => {
     if (!jobs.data) return;
     const key = jobs.data.map((j) => j.id + j.status).join(",");
-    if (previous.current !== key) {
-      previous.current = key;
+    const changed = previous.current !== null && previous.current !== key;
+    previous.current = key;
+    if (changed) {
       void client.invalidateQueries({ queryKey: ["feeds"] });
       void client.invalidateQueries({ queryKey: ["indicators"] });
       void client.invalidateQueries({ queryKey: ["detection"] });

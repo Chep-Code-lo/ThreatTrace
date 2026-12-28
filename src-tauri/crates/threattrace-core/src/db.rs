@@ -34,6 +34,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../../../migrations/006_analysis_indexes.sql"),
     include_str!("../../../migrations/007_case_activity.sql"),
     include_str!("../../../migrations/008_alert_cases.sql"),
+    include_str!("../../../migrations/009_redundant_indexes.sql"),
 ];
 /// Latest supported persistent schema. Backups from newer releases are rejected.
 pub const SCHEMA_VERSION: u32 = MIGRATIONS.len() as u32;
@@ -135,6 +136,21 @@ fn job_row(row: &Row<'_>) -> rusqlite::Result<ImportJob> {
     })
 }
 const JOB_COLUMNS: &str = "id,name,format,status,processed,imported,duplicates,failed,bytes_read,total_bytes,started_at,finished_at,error,source_sha256,source_modified_at";
+
+/// Omitting the tautology enables SQLite's Count opcode. A cursor limits
+/// only the returned page, never the total for the filter snapshot.
+fn count_events(connection: &Connection, condition: &str, parameters: &[Value]) -> Result<u64> {
+    let sql = if condition == " WHERE (1=1)" && parameters.is_empty() {
+        "SELECT COUNT(*) FROM events".to_owned()
+    } else {
+        format!("SELECT COUNT(*) FROM events e{condition}")
+    };
+    Ok(
+        connection.query_row(&sql, params_from_iter(parameters.iter()), |row| {
+            unsigned(row, 0)
+        })?,
+    )
+}
 
 pub(crate) fn append_filters(
     sql: &mut String,
@@ -344,11 +360,7 @@ impl Database {
         )?;
         let connection = self.connect()?;
         let connection = connection.unchecked_transaction()?;
-        let total = connection.query_row(
-            &format!("SELECT COUNT(*) FROM events e{condition}"),
-            params_from_iter(parameters.iter()),
-            |row| unsigned(row, 0),
-        )?;
+        let total = count_events(&connection, &condition, &parameters)?;
         let direction = match request.direction {
             SortDirection::Asc => "ASC",
             SortDirection::Desc => "DESC",
@@ -460,11 +472,7 @@ impl Database {
         )?;
         let mut connection = self.connect()?;
         let transaction = connection.transaction()?;
-        let total = transaction.query_row(
-            &format!("SELECT COUNT(*) FROM events e{condition}"),
-            params_from_iter(parameters.iter()),
-            |row| unsigned(row, 0),
-        )?;
+        let total = count_events(&transaction, &condition, &parameters)?;
         if total > 1_000_000 {
             return Err(validation(
                 "Export scope exceeds one million events; narrow the filters",
@@ -701,10 +709,28 @@ impl Database {
         Ok(())
     }
 
+    /// Retain the connection and its prepared statement cache for one import.
+    /// No read or write transaction is held while waiting for the parser.
+    pub(crate) fn import_writer(&self) -> Result<ImportWriter<'_>> {
+        let connection = self.connect()?;
+        connection.set_prepared_statement_cache_capacity(48);
+        Ok(ImportWriter {
+            db: self,
+            connection,
+        })
+    }
+}
+
+pub(crate) struct ImportWriter<'db> {
+    db: &'db Database,
+    pub(crate) connection: ManagedConnection,
+}
+
+impl ImportWriter<'_> {
     /// The event rows, FTS triggers, record errors and history counters share one
     /// commit. Only publish the updated counters and IDs after that commit succeeds.
     pub(crate) fn commit_import_batch(
-        &self,
+        &mut self,
         job: &mut ImportJob,
         events: &[NewEvent],
         errors: &[ImportRecordError],
@@ -717,29 +743,32 @@ impl Database {
                 "A running import can commit up to 1000 records per batch.",
             ));
         }
-        let mut connection = self.connect()?;
-        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let outcome = Self::write_events(&transaction, &job.id, events, dedup, Some(token))?;
+        let transaction = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let outcome = Database::write_events(&transaction, &job.id, events, dedup, Some(token))?;
         if token.is_cancelled() {
             return Err(CoreError::Cancelled);
         }
-        Self::write_errors(&transaction, &job.id, errors)?;
+        Database::write_errors(&transaction, &job.id, errors)?;
         let mut updated = job.clone();
         updated.processed += (events.len() + errors.len()) as u64;
         updated.imported += outcome.inserted;
         updated.duplicates += outcome.duplicates;
         updated.failed += errors.len() as u64;
         updated.bytes_read = bytes_read.min(job.total_bytes);
-        Self::write_job(&transaction, &updated)?;
+        Database::write_job(&transaction, &updated)?;
         if token.is_cancelled() {
             return Err(CoreError::Cancelled);
         }
-        transaction.commit()?;
+        crate::timed!(StoreCommit, transaction.commit())?;
         *job = updated;
-        self.invalidate()?;
+        self.db.invalidate()?;
         Ok(outcome)
     }
+}
 
+impl Database {
     /// Insert one bounded batch transactionally. Optional dedup checks indexed fingerprints.
     pub fn insert_events(
         &self,
@@ -803,36 +832,42 @@ impl Database {
                     return Err(CoreError::Cancelled);
                 }
                 if dedup {
-                    let existing = duplicate_statement
-                        .query_row([&event.fingerprint], |row| row.get::<_, i64>(0))
-                        .optional()?;
+                    let existing = crate::timed!(
+                        DuplicateCheck,
+                        duplicate_statement
+                            .query_row([&event.fingerprint], |row| row.get::<_, i64>(0))
+                            .optional()
+                    )?;
                     if let Some(id) = existing {
                         Self::write_occurrence(transaction, job_id, event, id, false)?;
                         outcome.duplicates += 1;
                         continue;
                     }
                 }
-                let fields = serde_json::to_string(&event.fields)?;
+                let fields = crate::timed!(FieldsEncode, serde_json::to_string(&event.fields))?;
                 if fields.len() > 2 * 1024 * 1024 {
                     return Err(validation("Flexible event fields exceed 2 MiB"));
                 }
-                insert.execute(params![
-                    event.timestamp,
-                    now,
-                    event.severity.as_str(),
-                    event.source,
-                    event.event_type,
-                    event.host,
-                    event.user,
-                    event.source_ip,
-                    event.destination_ip,
-                    event.message,
-                    event.raw,
-                    fields,
-                    event.fingerprint,
-                    sql_integer(event.record_number)?,
-                    job_id
-                ])?;
+                crate::timed!(
+                    InsertWithIndexesAndFts,
+                    insert.execute(params![
+                        event.timestamp,
+                        now,
+                        event.severity.as_str(),
+                        event.source,
+                        event.event_type,
+                        event.host,
+                        event.user,
+                        event.source_ip,
+                        event.destination_ip,
+                        event.message,
+                        event.raw,
+                        fields,
+                        event.fingerprint,
+                        sql_integer(event.record_number)?,
+                        job_id
+                    ])
+                )?;
                 outcome.inserted += 1;
                 let id = transaction.last_insert_rowid();
                 Self::write_occurrence(transaction, job_id, event, id, true)?;
@@ -849,6 +884,8 @@ impl Database {
         id: i64,
         new: bool,
     ) -> Result<()> {
+        #[cfg(feature = "import-profile")]
+        let _timer = crate::profile::Stage::BinaryProvenance.start();
         if let Some(frame) = &event.evtx {
             if new {
                 tx.prepare_cached("INSERT INTO evtx_records(event_id,frame,parser) VALUES(?,?,?)")?
@@ -907,6 +944,8 @@ impl Database {
     }
 
     pub fn get_import_job(&self, id: &str) -> Result<ImportJob> {
+        #[cfg(feature = "import-profile")]
+        let _timer = crate::profile::Stage::ImportPoll.start();
         if id.len() > 64 {
             return Err(validation("Invalid import job ID"));
         }
@@ -1311,7 +1350,7 @@ mod tests {
     fn failed_progress_update_rolls_back_only_the_current_import_batch() -> Result<()> {
         let (dir, db) = setup();
         let mut job = job();
-        let first = db.commit_import_batch(
+        let first = db.import_writer()?.commit_import_batch(
             &mut job,
             &[event(1), event(1)],
             &[],
@@ -1331,6 +1370,7 @@ mod tests {
             raw_excerpt: "{".into(),
         };
         assert!(db
+            .import_writer()?
             .commit_import_batch(
                 &mut job,
                 &[event(3)],

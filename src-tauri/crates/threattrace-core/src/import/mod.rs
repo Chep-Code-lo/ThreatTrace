@@ -142,12 +142,15 @@ impl ImportService {
                         return Err(CoreError::Cancelled);
                     }
                     let bytes_read = record.bytes_read;
-                    let item = normalize_record(record, &source, &mapping, format);
+                    let item = crate::timed!(
+                        Normalize,
+                        normalize_record(record, &source, &mapping, format)
+                    );
                     let size = match &item {
                         Ok(event) => {
                             event.raw.len()
                                 + event.message.len()
-                                + json_bytes(&event.fields)?
+                                + crate::timed!(FieldsSize, json_bytes(&event.fields))?
                                 + event.evtx.as_ref().map_or(0, |frame| frame.bytes.len())
                         }
                         Err(error) => error.raw_excerpt.len() + error.message.len(),
@@ -245,13 +248,13 @@ struct Batch {
 }
 
 fn send_batch(sender: &mpsc::Sender<Batch>, token: &CancellationToken, batch: Batch) -> Result<()> {
-    tokio::runtime::Handle::current().block_on(async {
+    crate::timed!(ProducerSend,tokio::runtime::Handle::current().block_on(async {
         tokio::select! {
             biased;
             _ = token.cancelled() => Err(CoreError::Cancelled),
             result = sender.send(batch) => result.map_err(|_| CoreError::Worker("Import writer stopped".into())),
         }
-    })
+    }))
 }
 
 struct WriterOutcome {
@@ -273,20 +276,32 @@ fn consume_batches(
             error: Some(error),
         };
     }
-    while let Some(batch) = receiver.blocking_recv() {
+    let mut writer = match database.import_writer() {
+        Ok(writer) => writer,
+        Err(error) => {
+            return WriterOutcome {
+                job,
+                error: Some(error),
+            }
+        }
+    };
+    while let Some(batch) = crate::timed!(WriterReceive, receiver.blocking_recv()) {
         if token.is_cancelled() {
             return WriterOutcome {
                 job,
                 error: Some(CoreError::Cancelled),
             };
         }
-        let inserted = match database.commit_import_batch(
-            &mut job,
-            &batch.events,
-            &batch.errors,
-            batch.bytes_read,
-            deduplicate,
-            token,
+        let inserted = match crate::timed!(
+            StoreBatch,
+            writer.commit_import_batch(
+                &mut job,
+                &batch.events,
+                &batch.errors,
+                batch.bytes_read,
+                deduplicate,
+                token,
+            )
         ) {
             Ok(inserted) => inserted,
             Err(error) => {
@@ -296,7 +311,10 @@ fn consume_batches(
                 }
             }
         };
-        if let Err(error) = database.analyze_import_ids(&inserted.inserted_ids, token) {
+        if let Err(error) = crate::timed!(
+            AnalysisBatch,
+            database.analyze_import_ids(&mut writer.connection, &inserted.inserted_ids, token)
+        ) {
             return WriterOutcome {
                 job,
                 error: Some(error),
@@ -313,11 +331,11 @@ fn normalize_record(
     format: ImportFormat,
 ) -> std::result::Result<NewEvent, ImportRecordError> {
     let number = record.record_number;
-    let raw = record.raw;
+    let mut raw = record.raw;
     let result = match record.error {
         Some(message) => Err(CoreError::Validation(message)),
         None => normalize::normalize(
-            &raw,
+            &mut raw,
             number,
             source,
             mapping,
