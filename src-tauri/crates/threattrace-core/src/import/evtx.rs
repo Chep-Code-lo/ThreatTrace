@@ -21,6 +21,21 @@ pub(super) const SIGNATURE: &[u8] = b"ElfFile\0";
 const CHANGED: &str =
     "The EVTX source changed during import. Preserve the source and retry with a stable copy.";
 const PREVIEW_CHUNKS: u64 = 16;
+// One pass per 64 KiB input chunk. The upstream node and rendering budgets
+// do not cover all backing allocations. This limits the bump arena only.
+const ARENA_BYTES: usize = 32 * 1024 * 1024;
+
+fn bounded_records<'a>(
+    chunk: &'a mut ::evtx::EvtxChunk<'_>,
+    bytes: usize,
+) -> Result<::evtx::IterChunkRecords<'a>> {
+    chunk.arena.set_allocation_limit(Some(bytes));
+    catch_unwind(AssertUnwindSafe(move || {
+        let owned_borrow = chunk;
+        owned_borrow.iter()
+    }))
+    .map_err(|_| invalid("EVTX chunk exceeded the parser budget or is damaged."))
+}
 
 fn invalid(message: &str) -> CoreError {
     CoreError::Validation(message.to_owned())
@@ -105,18 +120,20 @@ pub(super) fn walk(
             }
             let mut parsed = crate::timed!(ChunkSetup, chunk.parse(settings.clone()))
                 .map_err(|_| invalid("EVTX chunk could not be decoded."))?;
-            let mut records = parsed.iter();
+            let mut records = bounded_records(&mut parsed, ARENA_BYTES)?;
             let mut consumed = EVTX_CHUNK_HEADER_SIZE;
             let mut damaged = false;
             loop {
                 check(token)?;
                 // Keep parser failures out of the host and never forward its
                 // diagnostic payload (which could include source data).
-                let Some(result) =
-                    crate::timed!(Decode, catch_unwind(AssertUnwindSafe(|| records.next())))
-                        .map_err(|_| {
-                            invalid("EVTX decoder stopped while reading a damaged record.")
-                        })?
+                let Some(result) = crate::timed!(
+                    Decode,
+                    catch_unwind(AssertUnwindSafe(|| records.next()))
+                )
+                .map_err(|_| {
+                    invalid("EVTX decoding stopped on a damaged record or exhausted parser budget.")
+                })?
                 else {
                     break;
                 };
@@ -184,10 +201,6 @@ fn decode(
         .get(start..end)
         .filter(|frame| end <= limit && frame.ends_with(&(frame.len() as u32).to_le_bytes()))
         .ok_or_else(|| invalid("EVTX record size or trailer mismatch."))?;
-    let frame = EvtxFrame {
-        file_offset: pos + start as u64,
-        bytes: bytes.to_vec(),
-    };
     check(token)?;
     let rendered = crate::timed!(Render, catch_unwind(AssertUnwindSafe(|| record.into_xml())))
         .map_err(|_| invalid("EVTX renderer stopped on damaged input."))?
@@ -209,7 +222,10 @@ fn decode(
         raw,
         fields: Some(fields),
         error: None,
-        evtx: Some(frame),
+        evtx: Some(EvtxFrame {
+            file_offset: pos + start as u64,
+            bytes: bytes.to_vec(),
+        }),
     })
 }
 
@@ -221,4 +237,29 @@ pub(super) fn fingerprint(frame: &EvtxFrame, xml: &str) -> String {
     hash.update(&frame.bytes);
     hash.update(xml.as_bytes());
     format!("{:x}", hash.finalize())
+}
+
+#[cfg(test)]
+mod budget_tests {
+    use super::*;
+    #[test]
+    fn arena_budget_is_in_force_before_any_binxml_record_is_decoded() {
+        let data = include_bytes!("../../../../../test-data/sample-events.evtx");
+        let mut data = EvtxChunkData::new(data[EVTX_FILE_HEADER_SIZE..].to_vec(), true).unwrap();
+        let mut chunk = data.parse(Arc::new(ParserSettings::new())).unwrap();
+        let records = bounded_records(&mut chunk, ARENA_BYTES).unwrap();
+        assert_eq!(records.count(), 7);
+        assert_eq!(chunk.arena.allocation_limit(), Some(ARENA_BYTES));
+        // A zero allowance denies the initial template buckets or first arena-backed node.
+        let mut chunk = data.parse(Arc::new(ParserSettings::new())).unwrap();
+        let failure = match bounded_records(&mut chunk, 0) {
+            Err(CoreError::Validation(_)) => true,
+            Ok(mut records) => !matches!(
+                catch_unwind(AssertUnwindSafe(|| records.next())),
+                Ok(Some(Ok(_)))
+            ),
+            Err(_) => false,
+        };
+        assert!(failure);
+    }
 }

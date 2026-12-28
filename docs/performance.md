@@ -1,6 +1,22 @@
 # Release measurements
 
-## P12–P22 release comparison · 2026-12-28
+## P24 release comparison · 2026-12-28
+
+These measurements use Windows 11 Pro 10.0.26300 x64, a Core Ultra 5 125H with 18 logical processors, 33,832,394,752 bytes of RAM and Rust 1.100.1 MSVC in release mode. The starting executable was built from `106871c`. The final example includes the grouped writer and the P25 parser limits. Both executables imported the same synthetic mixed EVTX distribution with source hashing, raw frame retention, deduplication, FTS5, detection and IOC processing enabled. See the [individual samples and executable hashes](benchmark-p24-windows.json) and [commands, stage attribution and replay experiments](performance-audit.md).
+
+| Mixed events | Import seconds before → after | Events/s before → after | Relative throughput | Page P95 ms before → after | Cancel ms before → after |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 10,000 | 7.93 → 4.70 | 1,260.74 → 2,129.45 | 1.69× | 12.19 → 16.18 | 33.63 → 31.74 |
+| 100,000 | 76.21 → 67.46 | 1,312.24 → 1,482.27 | 1.13× | 22.72 → 19.25 | 48.59 → 35.56 |
+| 1,000,000 | 861.93 → 648.63 | 1,160.19 → 1,541.70 | 1.33× | 205.17 → 93.24 | 28.48 → 46.59 |
+
+Three alternating pairs at 10k had throughput ranges of 1,204.90–1,415.94 and 1,879.28–2,636.46 events/s. The table gives the median of each metric there and a single pair at each larger size. Builds, tests and parts of the other benchmark ran concurrently. Both the higher page P95 at 10k and the extra 18.11 ms of cancellation latency at one million merit repeated measurements on a quiet machine. The 876.26 events/s historical measurement below predates these runs. Both current million-event runs cleared 1,000 events/s. The change between these two current runs is the relevant comparison.
+
+All matching workloads produced the same ordered logical SHA-256 across versions, including the exact EVTX frames, rendered data, source hashes, detection evidence and IOC relationships. One million events yielded 172,000 alerts, 344,000 alert-to-indicator links and two million observations. The database size changed from 2,926,723,072 to 2,926,706,688 bytes. Peak working set of the benchmark process changed from 23.84 to 24.08 MiB and sampled private bytes from 16.78 to 17.10 MiB. These counters include the post-import storage inspection. [Separate desktop measurements](desktop-performance.md) include WebView2.
+
+The writer experiment measured per-row FTS5 trigger maintenance as the largest incremental INSERT cost. Ten eligible EVTX records can now share a statement within the existing transaction. Small or incomplete batches, large payloads and groups with duplicates during deduplication retain the per-record path. No durability, index, analysis or foreground scheduling policy changed.
+
+## Historical P12–P22 release comparison · 2026-12-28
 
 See the [stage-by-stage timing, query plans, storage breakdown, bounds and reproduction instructions](performance-audit.md), [desktop measurements](desktop-performance.md) and [database recovery tests](recovery-testing.md). The historical P10 run below is separate.
 

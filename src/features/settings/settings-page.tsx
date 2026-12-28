@@ -15,7 +15,7 @@ export default function SettingsPage() {
     <div className="page">
       <PageHeader
         title="Workspace settings"
-        description="Inspect your local database and the current application boundaries."
+        description="Check database health, manage backups and review privacy settings."
         actions={
           <Button
             onClick={() => void status.refetch()}
@@ -100,15 +100,14 @@ export default function SettingsPage() {
             <div>
               <strong>External services & AI</strong>
               <p>
-                This milestone has no AI or external provider connections. No
-                logs are transmitted.
+                AI and external services are disabled. Logs stay on this device.
               </p>
             </div>
             <div>
               <strong>Source preservation</strong>
               <p>
-                Imported files are read without modification. Evidence chain of
-                custody is planned for a later milestone.
+                Source files stay read-only. Evidence records include SHA-256
+                hashes and custody history.
               </p>
             </div>
           </div>

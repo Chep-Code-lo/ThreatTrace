@@ -51,6 +51,22 @@ impl JobContext {
     pub fn progress_memory(&self, processed: u64, total: u64) -> Result<()> {
         self.update_progress(processed, total, false)
     }
+    pub(crate) fn page_progress(&self, copied: u64, total: u64) -> Result<()> {
+        let job = self
+            .job
+            .lock()
+            .map_err(|_| CoreError::Worker("Job state unavailable".into()))?;
+        let progress = match job.kind.as_str() {
+            "workspace_backup" => Some(20 * copied / total.max(1)),
+            "workspace_restore" => Some(80 + 19 * copied / total.max(1)),
+            _ => None,
+        };
+        drop(job);
+        match progress {
+            Some(p) => self.progress_memory(p, 100),
+            None => self.progress_memory(copied, total),
+        }
+    }
     pub(crate) fn id(&self) -> Result<String> {
         Ok(self
             .job

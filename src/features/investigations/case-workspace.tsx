@@ -151,7 +151,8 @@ function Workspace({
           <span>Assigned to {item.assignedAnalyst || "no analyst"}</span>
           <span className="muted">
             Updated {formatTime(item.updatedAt)} · {detail.artifactsTotal}{" "}
-            linked · {detail.notesTotal} notes
+            linked · {detail.notesTotal}{" "}
+            {detail.notesTotal === 1 ? "note" : "notes"}
           </span>
         </div>
         {item.tags.length > 0 && (

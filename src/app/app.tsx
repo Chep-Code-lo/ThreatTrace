@@ -7,25 +7,12 @@ import {
   Routes,
   useLocation,
 } from "react-router-dom";
+import { ChevronRight, Database, LockKeyhole } from "lucide-react";
 import {
-  Activity,
-  ArrowUpRight,
-  Database,
-  FileInput,
-  LayoutDashboard,
-  Search,
-  Settings,
-  Shield,
-  ShieldCheck,
-  ScanSearch,
-  Fingerprint,
-  Network,
-  FolderSearch,
-  FileLock2,
-  Grid3X3,
-  Rss,
-  FileText,
-} from "lucide-react";
+  NavigationIcon,
+  type NavigationSymbol,
+  Wordmark,
+} from "./navigation-icons";
 import { useQuery } from "@tanstack/react-query";
 import { api, desktopAvailable } from "../services/ipc";
 import { formatBytes } from "../lib/utils";
@@ -52,20 +39,40 @@ const AttackPage = lazy(() => import("../features/attack/attack-page"));
 const FeedsPage = lazy(() => import("../features/feeds/feeds-page"));
 const ReportsPage = lazy(() => import("../features/reports/reports-page"));
 const SettingsPage = lazy(() => import("../features/settings/settings-page"));
-const navigation = [
-  { to: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
-  { to: "/events", label: "Event Explorer", icon: Search },
-  { to: "/detection", label: "Detections", icon: ScanSearch },
-  { to: "/indicators", label: "IOC Intelligence", icon: Fingerprint },
-  { to: "/correlation", label: "Correlation", icon: Network },
-  { to: "/investigations", label: "Investigations", icon: FolderSearch },
-  { to: "/evidence", label: "Evidence", icon: FileLock2 },
-  { to: "/attack", label: "MITRE ATT&CK", icon: Grid3X3 },
-  { to: "/feeds", label: "Local feeds", icon: Rss },
-  { to: "/reports", label: "Reports", icon: FileText },
-  { to: "/imports", label: "Import History", icon: FileInput },
-  { to: "/settings", label: "Settings", icon: Settings },
+const navigation: {
+  label: string;
+  items: { to: string; label: string; icon: NavigationSymbol }[];
+}[] = [
+  {
+    label: "Analysis",
+    items: [
+      { to: "/dashboard", label: "Dashboard", icon: "overview" },
+      { to: "/events", label: "Event Explorer", icon: "events" },
+      { to: "/detection", label: "Detections", icon: "detections" },
+      { to: "/indicators", label: "IOC Intelligence", icon: "indicators" },
+      { to: "/correlation", label: "Correlation", icon: "correlation" },
+    ],
+  },
+  {
+    label: "Casework",
+    items: [
+      { to: "/investigations", label: "Investigations", icon: "cases" },
+      { to: "/evidence", label: "Evidence", icon: "evidence" },
+      { to: "/attack", label: "MITRE ATT&CK", icon: "matrix" },
+      { to: "/reports", label: "Reports", icon: "reports" },
+    ],
+  },
+  {
+    label: "Workspace",
+    items: [
+      { to: "/imports", label: "Import History", icon: "imports" },
+      { to: "/feeds", label: "Local feeds", icon: "feeds" },
+      { to: "/settings", label: "Settings", icon: "settings" },
+    ],
+  },
 ];
+const destinations = navigation.flatMap((section) => section.items);
+
 function Shell() {
   useDatabaseJobMonitor();
   const status = useQuery({
@@ -74,7 +81,7 @@ function Shell() {
     refetchInterval: desktopAvailable() ? 30_000 : false,
   });
   const location = useLocation();
-  const current = navigation.find((item) =>
+  const current = destinations.find((item) =>
     location.pathname.startsWith(item.to),
   );
   return (
@@ -84,61 +91,77 @@ function Shell() {
       </a>
       <aside className="sidebar">
         <NavLink to="/dashboard" className="brand">
-          <div className="brand-symbol">
-            <Shield size={25} />
-          </div>
-          <div>
-            <strong>ThreatTrace</strong>
-            <span>SECURITY INVESTIGATION</span>
-          </div>
+          <Wordmark />
         </NavLink>
-        <div className="workspace-label">
-          LOCAL WORKSPACE <span>01</span>
-        </div>
         <nav aria-label="Main navigation">
-          {navigation.map((item) => (
-            <NavLink
-              key={item.to}
-              to={item.to}
-              className={({ isActive }) =>
-                isActive ? "nav-item active" : "nav-item"
-              }
+          {navigation.map((section) => (
+            <div
+              className="nav-section"
+              key={section.label}
+              role="group"
+              aria-label={section.label}
             >
-              <item.icon size={18} />
-              <span>{item.label}</span>
-              {item.to === "/imports" && (
-                <ArrowUpRight size={13} className="nav-trailing" />
-              )}
-            </NavLink>
+              <div className="nav-heading" aria-hidden="true">
+                {section.label}
+              </div>
+              {section.items.map((item) => (
+                <NavLink
+                  key={item.to}
+                  to={item.to}
+                  className={({ isActive }) =>
+                    isActive ? "nav-item active" : "nav-item"
+                  }
+                >
+                  <NavigationIcon name={item.icon} />
+                  <span>{item.label}</span>
+                </NavLink>
+              ))}
+            </div>
           ))}
         </nav>
         <div className="sidebar-bottom">
-          <div className="local-card">
-            <ShieldCheck size={18} />
-            <div>
-              <strong>Offline by design</strong>
-              <p>Your data stays on this device.</p>
-            </div>
-          </div>
-          <div className="sidebar-version">
-            <span>ThreatTrace</span>
-            <span>v0.1.0</span>
+          <LockKeyhole aria-hidden="true" size={18} />
+          <div>
+            <strong>
+              Local analysis <small>v0.1.0</small>
+            </strong>
+            <span>No external connections</span>
           </div>
         </div>
       </aside>
       <div className="app-main">
         <header className="topbar">
           <div className="breadcrumbs">
-            <span>Workspace</span>
-            <span>/</span>
+            <span>Local workspace</span>
+            <ChevronRight size={16} aria-hidden="true" />
             <strong>{current?.label ?? "Dashboard"}</strong>
           </div>
           <div className="topbar-status">
-            <span className="status-dot" />
-            <span>Local analysis</span>
-            <span className="topbar-divider" />
-            <ShieldCheck size={15} />
-            <span>No external connections</span>
+            <span
+              className={
+                status.data?.healthy
+                  ? "status-dot"
+                  : status.isError || status.data
+                    ? "status-dot danger"
+                    : "status-dot pending"
+              }
+            />
+            {status.data
+              ? status.data.healthy
+                ? "SQLite connected"
+                : "Database requires attention"
+              : desktopAvailable()
+                ? status.isError
+                  ? "Database unavailable"
+                  : "Connecting to SQLite…"
+                : "Desktop runtime unavailable"}
+            {status.data && (
+              <span className="topbar-storage">
+                <Database size={15} aria-hidden="true" />
+                {status.data.journalMode.toUpperCase()} ·{" "}
+                {formatBytes(status.data.databaseBytes)}
+              </span>
+            )}
           </div>
         </header>
         {!desktopAvailable() && (
@@ -152,27 +175,6 @@ function Shell() {
             <Outlet />
           </Suspense>
         </main>
-        <footer className="statusbar">
-          <span>
-            <Database size={13} />
-            {status.data
-              ? status.data.healthy
-                ? "SQLite connected"
-                : "Database requires attention"
-              : desktopAvailable()
-                ? status.isError
-                  ? "Database unavailable"
-                  : "Connecting to SQLite…"
-                : "Desktop runtime unavailable"}
-          </span>
-          <span>
-            <Activity size={13} />
-            {status.data
-              ? `${status.data.journalMode.toUpperCase()} · ${formatBytes(status.data.databaseBytes)}`
-              : "Offline workspace"}
-            <span className="statusbar-version">ThreatTrace 0.1.0</span>
-          </span>
-        </footer>
       </div>
       <ImportCoordinator />
     </div>

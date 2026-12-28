@@ -2,7 +2,8 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdtemp, readFile, stat, writeFile } from 'node:fs/promises';
+import { createReadStream } from 'node:fs';
+import { lstat, mkdtemp, readFile, rename, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { createServer } from 'node:net';
 import path from 'node:path';
@@ -10,8 +11,16 @@ import { fileURLToPath } from 'node:url';
 
 if (process.platform !== 'win32') throw new Error('This native smoke test requires Windows dialog controls.');
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const isolated = await mkdtemp(path.join(tmpdir(), 'threattrace-smoke-'));
 const executable = path.join(root, 'target', 'debug', 'threattrace.exe');
+const mode = process.argv[2] ?? '--smoke';
+const dialogs = process.argv[3] ?? '16';
+const dialogControl = mode === '--profile-dialogs' || mode === '--profile-dialog-host';
+assert.ok(dialogControl
+  ? process.argv.length <= 4 && /^(16|32|48|64|80|96)$/.test(dialogs)
+  : ['--smoke', '--gallery', '--profile', '--soak', '--soak-workspace'].includes(mode) && process.argv.length <= 3,
+  'Expected --smoke, --gallery, --profile, --soak, --soak-workspace, --profile-dialogs or --profile-dialog-host [16|32|48|64|80|96]');
+const isolated = await mkdtemp(path.join(tmpdir(), 'threattrace-smoke-'));
+const soaking = mode.startsWith('--soak');
 const reservation = createServer();
 await new Promise((resolve, reject) => { reservation.once('error', reject); reservation.listen(0, '127.0.0.1', resolve); });
 const port = reservation.address().port;
@@ -27,6 +36,11 @@ app.stderr.on('data', chunk => { appOutput += chunk; });
 let startupError;
 app.on('error', error => { startupError = error; });
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+async function fileSha256(filename) {
+  const hash = createHash('sha256');
+  for await (const bytes of createReadStream(filename)) hash.update(bytes);
+  return hash.digest('hex');
+}
 async function waitFor(operation, description, timeout = 30_000) {
   const deadline = Date.now() + timeout;
   while (Date.now() < deadline) {
@@ -47,8 +61,16 @@ try {
   await new Promise((resolve, reject) => { socket.addEventListener('open', resolve, { once: true }); socket.addEventListener('error', reject, { once: true }); });
   let sequence = 0;
   const pending = new Map();
+  let idleRequests = null;
   socket.addEventListener('message', event => {
     const message = JSON.parse(event.data);
+    if (idleRequests && message.method === 'Network.requestWillBeSent') {
+      const {hostname, pathname} = new URL(message.params.request.url);
+      if (hostname === 'ipc.localhost' && message.params.request.method === 'POST' && /^\/[a-z_]+$/.test(pathname)) {
+        const name = pathname.slice(1);
+        idleRequests[name] = (idleRequests[name] ?? 0) + 1;
+      }
+    }
     const request = pending.get(message.id);
     if (!request) return;
     pending.delete(message.id); clearTimeout(request.timer);
@@ -70,6 +92,22 @@ try {
   const click = label => evaluate(`(() => { const button = [...document.querySelectorAll('button')].find(item => item.textContent.trim() === ${JSON.stringify(label)}); if (!button || button.disabled) return false; button.click(); return true; })()`);
   const bodyHas = text => evaluate(`document.body.innerText.includes(${JSON.stringify(text)})`);
   const navigate = route => evaluate(`document.querySelector(${JSON.stringify(`a[href="#${route}"]`)}).click()`);
+  async function observeIdle(ms) {
+    // Count only IPC command names during an idle window. Verify visibility
+    // with a control call before starting the counter. Never retain payloads.
+    await rpc('Network.enable', { maxPostDataSize: 0, maxTotalBufferSize: 65536 });
+    try {
+      idleRequests = Object.create(null);
+      await invoke('get_database_status');
+      const observable = !!idleRequests.get_database_status;
+      idleRequests = Object.create(null);
+      await delay(ms);
+      return { ms, observable, calls: observable ? idleRequests : null };
+    } finally {
+      idleRequests = null;
+      await rpc('Network.disable');
+    }
+  }
   async function nativeDialog(title, filename, button) {
     try { await new Promise((resolve, reject) => {
       const helper = spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(root, 'scripts', 'desktop-dialog.ps1'), '-DialogTitle', title, '-FilePath', filename, '-ButtonText', button, '-ThreatTraceProcessId', String(app.pid)], { windowsHide: true, stdio: 'pipe' });
@@ -78,13 +116,23 @@ try {
     }); } catch (error) { throw new Error(`${error.message}\nIsolated app state: ${await evaluate('document.body.innerText.slice(0,1800)')}`); }
   }
   await waitFor(() => evaluate('Boolean(window.__TAURI_INTERNALS__) && document.body.innerText.includes("ThreatTrace")'), 'desktop shell');
+  assert.ok((await stat(path.join(isolated, 'data', 'threattrace.db'))).isFile(), 'debug data override required');
   assert.equal((await invoke('get_database_status')).healthy, true);
   assert.equal((await invoke('get_dashboard', { filter: { from: null, to: null, severity: [], source: null } })).totalEvents, 0);
   const debugStartupMs = Math.round(performance.now() - launchedAt);
-  if (process.argv.includes('--profile')) {
+  if (dialogControl) {
+    const { profileDialogs } = await import('./desktop-profile.mjs');
+    await profileDialogs({ app, isolated, rpc, nativeDialog, invoke, observeIdle,
+      count: Number(dialogs), hostOnly: mode === '--profile-dialog-host' });
+  } else if (mode === '--profile') {
     const { profileDesktop } = await import('./desktop-profile.mjs');
     await profileDesktop({ app, isolated, debugStartupMs, rpc, evaluate, navigate, click, nativeDialog, waitFor, bodyHas, invoke });
   } else {
+  const soak = soaking ? await import('./desktop-profile.mjs') : null;
+  const gallery = mode === '--gallery' ? await (await import('./desktop-gallery.mjs')).createGallery({
+    root, rpc, evaluate, navigate, click, nativeDialog, waitFor, bodyHas, invoke,
+  }) : null;
+  const initialMemory = await soak?.sampleMemory(app, rpc, 'empty dashboard');
   const backup = path.join(isolated, 'empty-workspace.ttbackup');
   await navigate('/settings');
   await waitFor(() => click('Create backup'), 'database backup button');
@@ -100,6 +148,11 @@ try {
   await waitFor(() => click('Preview & map'), 'selected file review');
   await waitFor(() => bodyHas('Successful local sign-in'), 'real preview records');
   assert.equal(await bodyHas('Preview record errors'), false);
+  await gallery?.capture('import-preview');
+  if (gallery) {
+    await evaluate("document.querySelector('[role=dialog] .import-options').scrollIntoView({block:'end'})");
+    await gallery.capture('import-mapping');
+  }
   assert.equal(await click('Queue import'), true);
   const job = await waitFor(async () => (await invoke('list_import_jobs')).find(item => ['completed', 'completed_with_errors', 'failed'].includes(item.status)), 'committed import');
   assert.equal(job.status, 'completed'); assert.equal(job.imported, 4);
@@ -111,6 +164,7 @@ try {
   assert.equal(await click('Search'), true);
   await waitFor(() => evaluate(`new URLSearchParams(location.hash.split('?')[1] ?? '').get('q') === 'severity=high' && document.querySelector('.count-badge')?.innerText.trim() === '1'`), 'filtered UI result count');
   await waitFor(() => bodyHas('powershell.exe -EncodedCommand'), 'searched event');
+  await gallery?.capture('event-search');
   const filtered = await invoke('query_events', { request: { query: 'severity=high', severity: [], source: null, from: null, to: null, cursor: null, limit: 100, direction: 'desc' } });
   assert.equal(filtered.total, 1); assert.equal(filtered.items[0].severity, 'high');
   assert.equal((await invoke('get_event', { id: filtered.items[0].id })).recordNumber, 3);
@@ -122,7 +176,7 @@ try {
   await click('Export CSV');
   const output = path.join(isolated, 'events.csv');
   await nativeDialog('Export matching events', output, 'Save');
-  await waitFor(() => bodyHas('Exported 1 matching events.'), 'completed native CSV export');
+  await waitFor(() => bodyHas('Exported 1 matching event.'), 'completed native CSV export');
   assert.match(await readFile(output, 'utf8'), /powershell\.exe -EncodedCommand/);
   await navigate('/dashboard');
   await waitFor(() => bodyHas('Recent events'), 'database-backed dashboard');
@@ -164,6 +218,7 @@ try {
     if (pass === 1) {
       await evaluate(`(() => { const select = document.querySelector('#import-format'); select.value='evtx'; select.dispatchEvent(new Event('change', {bubbles:true})); })()`);
       await waitFor(() => bodyHas('ThreatTrace-Demo'), 'explicit EVTX preview');
+      await gallery?.capture('evtx-preview');
     }
     assert.equal(await bodyHas('Preview record errors'), false);
     await waitFor(() => click('Queue import'), 'queue EVTX');
@@ -178,6 +233,16 @@ try {
   }
   const evtxPage = await invoke('query_events', { request: { source: 'ThreatTrace-Demo', direction: 'asc' } });
   assert.equal(evtxPage.total, 7);
+  if (gallery) {
+    await waitFor(() => evaluate("document.querySelectorAll('table[aria-label=\"Import history\"] .status-completed').length === 3"), 'three completed import history rows');
+    await gallery.capture('imports');
+    await navigate('/dashboard');
+    await waitFor(() => bodyHas('Synthetic audit'), 'recent EVTX records');
+    await gallery.capture('dashboard-evtx');
+    await navigate('/events');
+    await waitFor(() => bodyHas('Synthetic -EncodedCommand indicator'), 'unfiltered EVTX records');
+    await gallery.capture('events-evtx');
+  }
   const evtx = await invoke('get_event', { id: evtxPage.items[0].id });
   assert.equal(evtx.fields.EventRecordID, '9007199254740993');
   assert.equal(evtx.fields.EventID, '4104');
@@ -185,8 +250,15 @@ try {
   assert.equal(evtx.evtx.frameHex, binary.subarray(4608, 4608 + binary.readUInt32LE(4612)).toString('hex').toUpperCase());
   await evaluate(`location.hash='#/events?id=${evtx.id}'`);
   await waitFor(() => bodyHas(sha), 'Explorer source hash');
+  if (gallery) {
+    await gallery.capture('event-overview');
+    await waitFor(() => click('Fields'), 'decoded EVTX fields');
+    await waitFor(() => bodyHas('9007199254740993'), 'exact Windows record number');
+    await gallery.capture('event-fields');
+  }
   await waitFor(() => click('Rendered XML'), 'rendered event XML');
   await waitFor(() => bodyHas('<EventRecordID>9007199254740993</EventRecordID>'), 'rendered Windows event');
+  await gallery?.capture('event-xml');
   await waitFor(() => click('Binary frame'), 'original EVTX frame');
   await waitFor(() => bodyHas(evtx.evtx.frameHex.slice(0,32)), 'original hex frame');
   const evtxShot = await rpc('Page.captureScreenshot', { format: 'png' });
@@ -200,8 +272,10 @@ try {
   const alerts = await invoke('query_alerts', { request: { severity: 'high', status: 'new', limit: 25 } });
   assert.equal(alerts.total, 2);
   const alert = alerts.items[0];
+  await gallery?.capture('detections');
   await evaluate(`document.querySelector('table[aria-label="Detection alerts"] tbody tr.selectable-row').click()`);
   await waitFor(() => bodyHas('Review status'), 'review an alert');
+  await gallery?.capture('alert-review');
   await evaluate(`(() => { const select = document.querySelector('[role="dialog"] select'); select.value='triage'; select.dispatchEvent(new Event('change', {bubbles:true})); })()`);
   await waitFor(() => click('Save review'), 'save analyst decision');
   await waitFor(async () => (await invoke('get_alert', {id:alert.id})).alert.status === 'triage', 'persisted alert review');
@@ -209,6 +283,7 @@ try {
   await waitFor(() => bodyHas('Encoded command indicator'), 'rule list');
   await evaluate(`[...document.querySelectorAll('table[aria-label="Detection rules"] tbody tr.selectable-row')].find(r=>r.textContent.includes('Encoded command indicator')).click()`);
   await waitFor(() => bodyHas('Version history'), 'versioned rule history');
+  await gallery?.capture('rule-history');
   await waitFor(() => click('Disable rule'), 'disable versioned rule');
   await waitFor(async () => (await invoke('rule_versions',{id:alert.ruleId,cursor:null})).items[0]?.definition.version === 2, 'next disabled rule version');
   assert.equal((await invoke('get_alert', {id:alert.id})).rule.version, 1);
@@ -236,6 +311,7 @@ try {
   await evaluate(`(() => {const select=document.querySelector('[role="dialog"] select'); select.value="suspicious"; select.dispatchEvent(new Event('change',{bubbles:true})); document.querySelector('#watch-indicator').click();})()`);
   await waitFor(() => click('Save indicator'), 'local watchlist and verdict');
   await waitFor(() => bodyHas('Local indicator saved.'), 'committed indicator');
+  await gallery?.capture('indicators');
   assert.equal((await invoke('query_iocs',{request:{watchlist:true,verdict:'suspicious'}})).total,1);
   await waitFor(()=>click('Export filtered'),'export indicators');
   await nativeDialog('Export matching indicators',indicatorFile,'Save');
@@ -269,6 +345,7 @@ try {
   await waitFor(()=>bodyHas('Related events · 7'),'filtered correlation timeline');
   await waitFor(()=>click('Show full timeline'),'return to all observations');
   await waitFor(()=>bodyHas('Observed timeline · 9'),'original timeline');
+  await gallery?.capture('correlation');
   const correlationShot=await rpc('Page.captureScreenshot',{format:'png'});
   await writeFile(path.join(root,'target','desktop-correlation.png'),Buffer.from(correlationShot.data,'base64'));
   await evaluate(`location.hash='#/events?id=${evtx.id}'`);
@@ -304,6 +381,7 @@ try {
   assert.equal((await invoke('case_activity',{id:caseId,cursor:null})).items.length,4);
   await waitFor(()=>click('Timeline'),'case timeline');
   await waitFor(()=>bodyHas('Synthetic observation'),'case timeline note');
+  await gallery?.capture('investigation');
   const caseShot=await rpc('Page.captureScreenshot',{format:'png'});
   await writeFile(path.join(root,'target','desktop-case.png'),Buffer.from(caseShot.data,'base64'));
   await evaluate(`document.querySelector('a[href^="#/evidence?case="]').click()`);
@@ -323,6 +401,7 @@ try {
   await waitFor(()=>bodyHas(sha),'acquisition hash');
   await waitFor(()=>click('Verify SHA-256'),'verify managed evidence');
   await waitFor(()=>bodyHas('Matched SHA-256'),'integrity check');
+  await gallery?.capture('evidence');
   const inspected=await invoke('inspect_evidence',{id:record.id,actor:'Test analyst'});
   assert.equal(inspected.availability,'available');
   assert.ok(inspected.cases.includes(caseId));
@@ -345,12 +424,14 @@ try {
   await evaluate(`document.querySelector('[role="dialog"] button[aria-label="Close dialog"]').click()`);
   await navigate('/attack');
   await waitFor(()=>bodyHas('With observed alerts'),'ATT&CK aggregate matrix');
+  await gallery?.capture('attack');
   await fill('[aria-label="Find technique"]','T1059.001');
   await waitFor(()=>bodyHas('T1059.001'),'mapped PowerShell technique');
   await evaluate(`document.querySelector('.attack-line button').click()`);
   await waitFor(()=>bodyHas('Current rule coverage'),'technique details');
   assert.ok(await bodyHas('tt-encoded-command v1'));
   assert.ok(await bodyHas('disabled'));
+  await gallery?.capture('technique');
   await evaluate(`document.querySelector('[role="dialog"] button[aria-label="Close dialog"]').click()`);
   await evaluate(`(() => {const select=document.querySelector('[aria-label="ATT&CK severity"]');select.value='info';select.dispatchEvent(new Event('change',{bubbles:true}));})()`);
   await waitFor(()=>evaluate(`document.querySelector('.detection-overview > div:last-child strong')?.textContent==='0'`),'severity filtering');
@@ -382,6 +463,7 @@ try {
   await navigate('/reports');
   await waitFor(()=>click('Preview report'),'preview event summary');
   await waitFor(()=>bodyHas('Included event records'),'event summary sample');
+  await gallery?.capture('report-preview');
   const reportFile=path.join(isolated,'summary.json');
   await waitFor(()=>click('Save report'),'save event summary');
   await nativeDialog('Save a new ThreatTrace report',reportFile,'Save');
@@ -407,7 +489,87 @@ try {
   }
   const reportShot=await rpc('Page.captureScreenshot',{format:'png'});
   await writeFile(path.join(root,'target','desktop-reports.png'),Buffer.from(reportShot.data,'base64'));
-  console.log(JSON.stringify({ status: 'passed', debugStartupMs, evtxImported: 7, evtxDuplicates: 7, platform: 'Windows/WebView2', imported: 4, searchMatches: 1, exported: 1, xmlImportedAfterRestore: 2, isolatedData: isolated, checks: ['native launch', 'empty persisted dashboard', 'native backup save', 'file picker', 'preview', 'field mapping queue', 'batch commit', 'event search', 'raw provenance', 'native CSV save', 'populated dashboard', 'confirmed restore', 'refreshed dashboard', 'XML preview, import and provenance', 'EVTX preview, import, reimport, source SHA-256, rendered XML and binary frame', 'alert review, rule versioning and reanalysis', 'indicator review, watchlist, related events and alerts, native JSON round trip', 'correlation, group focus and chronological observations', 'case creation, event bookmark, note, status, audit and timeline', 'evidence acquisition, case association, SHA-256, verified copy and manifest', 'offline ATT&CK matrix, historical alerts and severity', 'local feed validation, duplicates and analyst verdict preservation', 'nine report previews, native JSON save, provenance and completed job'] }, null, 2));
+  async function maintenance(snapshot, { restore = false, full = false } = {}) {
+    const button = (name) => waitFor(() => click(name), name);
+    const previous = await invoke("get_database_job");
+    await navigate('/settings');
+    if (restore) {
+      await button(full ? "Restore full workspace" : "Restore backup");
+      await nativeDialog(full ? "Choose full workspace backup" : "Choose database backup", snapshot, "Open");
+      await waitFor(() => bodyHas(path.basename(snapshot)), "review chosen snapshot");
+      await button(full ? "Replace workspace" : "Replace database");
+    } else {
+      await button(full ? "Full workspace backup" : "Create backup");
+      await nativeDialog(full ? "Save full workspace backup" : "Save database backup", snapshot, "Save");
+    }
+    const job = await waitFor(async () => {
+      const current = await invoke("get_database_job");
+      return current && current.id !== previous?.id && !["pending", "running"].includes(current.status) && current;
+    }, "terminal maintenance job");
+    assert.equal(job.kind, (full ? "workspace_" : "") + (restore ? "restore" : "backup"));
+    assert.equal(job.status, "completed", "maintenance must complete");
+    const message = restore
+      ? (full ? "Workspace restored" : "Database restored.")
+      : (full ? "Full workspace backup saved." : "Database backup saved.");
+    await waitFor(() => bodyHas(message), "maintenance UI result");
+    return job;
+  }
+  if (soaking) {
+    await soak.soakDesktop({
+      app, isolated, initialMemory, debugStartupMs, rpc, evaluate, invoke, waitFor, click,
+      bodyHas, navigate, nativeDialog, fill, observeIdle, sha,
+      full: mode === '--soak-workspace', maintenance,
+    });
+  } else {
+  // Exercise a full replacement only in this launch's fresh temporary workspace.
+  // Prove both stores came from the backup by first restoring an empty database
+  // and moving only our own fixture's managed copy outside the evidence root.
+  const snapshot = path.join(isolated, 'investigation.ttworkspace');
+  await maintenance(snapshot, { full: true });
+  if (gallery) {
+    await evaluate(`document.querySelector('[aria-label="Database backups"]').scrollIntoView({ block: 'nearest' })`);
+    await gallery.capture('workspace-backup');
+  }
+  assert.ok((await stat(snapshot)).size > 0);
+  const snapshotDigest = await fileSha256(snapshot);
+  await maintenance(backup, { restore: true });
+  assert.equal((await invoke('query_events', {request:{limit:1}})).total, 0);
+  assert.equal((await invoke('query_evidence', {request:{limit:1}})).total, 0);
+  assert.match(record.id, /^[0-9a-f-]{36}$/i);
+  const evidenceDir = path.join(isolated, 'data', 'evidence');
+  assert.ok((await lstat(evidenceDir)).isDirectory());
+  const managed = path.join(evidenceDir, record.id + '.bin');
+  assert.ok((await lstat(managed)).isFile());
+  assert.deepEqual(await readFile(managed), binary);
+  await rename(managed, path.join(isolated, 'held-synthetic.bin'));
+  await maintenance(snapshot, { restore: true, full: true });
+  assert.equal((await invoke('get_database_status')).healthy, true);
+  assert.equal((await invoke('query_events', {request:{limit:1}})).total, 9);
+  const restored = await invoke('get_event', {id:evtx.id});
+  assert.equal(restored.evtx.frameHex, evtx.evtx.frameHex);
+  assert.equal(restored.evtx.sourceSha256, sha);
+  assert.equal(restored.raw, evtx.raw);
+  assert.equal((await invoke('get_alert',{id:alert.id})).alert.status, 'triage');
+  assert.equal((await invoke('rule_versions',{id:alert.ruleId,cursor:null})).items[0].definition.version, 2);
+  assert.equal((await invoke('get_ioc',{id:linked[0].id})).ioc.verdict,'suspicious');
+  assert.equal((await invoke('local_feeds'))[0].id, feeds[0].id);
+  assert.equal((await invoke('get_investigation',{id:caseId})).notes[0].text,'Synthetic observation');
+  const checkJob = await invoke('verify_evidence',{id:record.id,actor:'Test analyst'});
+  const finished = await waitFor(async () =>
+    (await invoke('evidence_jobs')).find(job => job.id === checkJob.id && job.finishedAt), 'reverify restored managed bytes');
+  assert.equal(finished.status,'completed');
+  const recovered = await invoke('inspect_evidence',{id:record.id,actor:'Test analyst'});
+  assert.ok(recovered.cases.includes(caseId));
+  assert.equal(recovered.availability,'available');
+  assert.equal(recovered.detail.evidence.integrity,true);
+  assert.equal(recovered.detail.evidence.sha256,sha);
+  assert.equal(await fileSha256(snapshot), snapshotDigest);
+  assert.deepEqual(await readFile(evtxFile),binary);
+  await navigate('/events');
+  await waitFor(() => evaluate("document.querySelector('.count-badge')?.textContent.trim()==='9'"), 'refreshed Explorer after workspace restore');
+  await gallery?.overview();
+  console.log(JSON.stringify({ status: 'passed', debugStartupMs, evtxImported: 7, evtxDuplicates: 7, platform: 'Windows/WebView2', imported: 4, searchMatches: 1, exported: 1, xmlImportedAfterRestore: 2, isolatedData: isolated, checks: ['native launch', 'empty persisted dashboard', 'native backup save', 'file picker', 'preview', 'field mapping queue', 'batch commit', 'event search', 'raw provenance', 'native CSV save', 'populated dashboard', 'confirmed restore', 'refreshed dashboard', 'XML preview, import and provenance', 'EVTX preview, import, reimport, source SHA-256, rendered XML and binary frame', 'alert review, rule versioning and reanalysis', 'indicator review, watchlist, related events and alerts, native JSON round trip', 'correlation, group focus and chronological observations', 'case creation, event bookmark, note, status, audit and timeline', 'evidence acquisition, case association, SHA-256, verified copy and manifest', 'offline ATT&CK matrix, historical alerts and severity', 'local feed validation, duplicates and analyst verdict preservation', 'nine report previews, native JSON save, provenance and completed job', 'full workspace backup, empty database restore, verified managed evidence recovery and refreshed Explorer'] }, null, 2));
+  }
   }
 } finally {
   socket?.close();

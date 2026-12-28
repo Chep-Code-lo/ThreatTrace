@@ -1,20 +1,29 @@
 .case-workspace {
   overflow-wrap: anywhere;
 }
+.case-workspace .page-actions {
+  align-items: center;
+}
 .case-row {
   display: grid;
-  grid-template-columns: 160px minmax(80px, 15%) 1fr;
+  grid-template-columns: 11rem minmax(6rem, 15%) minmax(0, 1fr);
   gap: 14px;
   padding: 12px 0;
-  border-top: 1px solid #27374c;
+  border-top: 1px solid var(--color-border);
   align-items: center;
-  font-size: 13px;
+  font-size: 0.875rem;
+  line-height: 1.5;
+}
+.case-row > span:first-child {
+  font-variant-numeric: tabular-nums;
+  color: var(--color-muted);
 }
 .case-prose {
   white-space: pre-wrap;
   line-height: 1.6;
   max-height: 250px;
   overflow: auto;
+  margin-top: 4px;
 }
 @media (max-width: 1000px) {
   .case-row {

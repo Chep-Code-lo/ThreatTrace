@@ -18,7 +18,7 @@ export function FilterBar({
 }) {
   const selected = value.severity[0] ?? "";
   return (
-    <div className="filter-bar">
+    <div className="filter-bar scope-filters">
       <span className="filter-label">
         <Filter size={15} /> Filters
       </span>
@@ -87,6 +87,7 @@ export function FilterBar({
         size="icon"
         variant="ghost"
         aria-label="Clear filters"
+        title="Clear filters"
         onClick={() =>
           onChange({ from: null, to: null, source: null, severity: [] })
         }

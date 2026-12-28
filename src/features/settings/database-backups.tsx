@@ -15,7 +15,9 @@ import type { DatabaseJob, FileSelection } from "../../types/contracts";
 
 export function DatabaseBackups() {
   const client = useQueryClient();
-  const [selected, setSelected] = useState<FileSelection | null>(null);
+  const [selected, setSelected] = useState<
+    (FileSelection & { full: boolean }) | null
+  >(null);
   const queued = useImportStore(
     (state) => state.starting || state.queue.length > 0,
   );
@@ -29,15 +31,20 @@ export function DatabaseBackups() {
     client.setQueryData(databaseJobKey, started);
   }
   const backup = useMutation({
-    mutationFn: api.backupDatabase,
+    mutationFn: (full: boolean) =>
+      full ? api.backupWorkspace() : api.backupDatabase(),
     onSuccess: track,
   });
   const choose = useMutation({
-    mutationFn: api.selectDatabaseBackup,
-    onSuccess: setSelected,
+    mutationFn: (full: boolean) =>
+      full ? api.selectWorkspaceBackup() : api.selectDatabaseBackup(),
+    onSuccess: (file, full) => setSelected(file ? { ...file, full } : null),
   });
   const restore = useMutation({
-    mutationFn: (id: string) => api.restoreDatabase(id, true),
+    mutationFn: (file: FileSelection & { full: boolean }) =>
+      file.full
+        ? api.restoreWorkspace(file.id, true)
+        : api.restoreDatabase(file.id, true),
     onSuccess: track,
     onSettled: () => setSelected(null),
   });
@@ -61,18 +68,28 @@ export function DatabaseBackups() {
     restore.reset();
     cancel.reset();
   }
-  const label = job?.kind === "restore" ? "Restore" : "Backup";
+  const label =
+    job?.kind === "workspace_restore"
+      ? "Workspace restore"
+      : job?.kind === "workspace_backup"
+        ? "Full workspace backup"
+        : job?.kind === "restore"
+          ? "Restore"
+          : "Backup";
   return (
     <section className="panel" aria-label="Database backups">
       <div className="panel-heading">
         <div>
           <h2>Backup & restore</h2>
-          <p>Save or replace the local SQLite database</p>
+          <p>Save the database alone or include managed evidence</p>
         </div>
         <Archive size={20} className="text-primary" />
       </div>
       <div className="privacy-list">
         <div>
+          <h3 className="mb-2 text-sm font-semibold">
+            Database backup · .ttbackup
+          </h3>
           <p className="!mt-0">
             This unencrypted backup contains the database only, including raw
             events, evidence metadata and custody history. Store it securely.
@@ -100,7 +117,7 @@ export function DatabaseBackups() {
               disabled={disabled}
               onClick={() => {
                 clearErrors();
-                backup.mutate();
+                backup.mutate(false);
               }}
             >
               <Download size={15} /> Create backup
@@ -109,11 +126,42 @@ export function DatabaseBackups() {
               disabled={disabled}
               onClick={() => {
                 clearErrors();
-                choose.mutate();
+                choose.mutate(false);
               }}
             >
               <History size={15} /> Restore backup
             </Button>
+          </div>
+          <div className="mt-5 border-t border-border pt-4">
+            <h3 className="text-sm font-semibold">
+              Full workspace · .ttworkspace
+            </h3>
+            <p>
+              Includes the database and SHA-256 verified managed evidence,
+              cases, custody history, local intelligence and rule versions. This
+              backup is unencrypted. Store it securely and keep original source
+              logs separately.
+            </p>
+            <div className="mt-4 flex flex-wrap gap-2">
+              <Button
+                disabled={disabled}
+                onClick={() => {
+                  clearErrors();
+                  backup.mutate(true);
+                }}
+              >
+                <Download size={15} /> Full workspace backup
+              </Button>
+              <Button
+                disabled={disabled}
+                onClick={() => {
+                  clearErrors();
+                  choose.mutate(true);
+                }}
+              >
+                <History size={15} /> Restore full workspace
+              </Button>
+            </div>
           </div>
           {queued && (
             <p>Finish or clear the import queue before database maintenance.</p>
@@ -159,9 +207,13 @@ export function DatabaseBackups() {
           )}
           {!error && job?.status === "completed" && (
             <div role="status" className="inline-message">
-              {job.kind === "backup"
-                ? "Database backup saved."
-                : "Database restored. Verify managed evidence files before use."}
+              {job.kind === "workspace_backup"
+                ? "Full workspace backup saved."
+                : job.kind === "workspace_restore"
+                  ? "Workspace restored and managed evidence verified."
+                  : job.kind === "backup"
+                    ? "Database backup saved."
+                    : "Database restored. Verify managed evidence files before use."}
             </div>
           )}
         </div>
@@ -171,8 +223,16 @@ export function DatabaseBackups() {
         onOpenChange={(open) => {
           if (!open && !restore.isPending) setSelected(null);
         }}
-        title="Replace this workspace database?"
-        description="Restoring replaces all current records and settings. Changes made since the backup will be lost. Back up this database first and preserve its evidence directory separately. Restoring does not copy or replace managed evidence files."
+        title={
+          selected?.full
+            ? "Replace this workspace?"
+            : "Replace this workspace database?"
+        }
+        description={
+          selected?.full
+            ? "Restoring replaces the active database and switches to the verified evidence in this backup. Changes since the backup will be lost. Back up the current workspace first. Earlier managed files are retained on disk. Only restore backups you trust."
+            : "Restoring replaces all current records and settings. Changes made since the backup will be lost. Back up this database first and preserve its evidence directory separately. Restoring does not copy or replace managed evidence files."
+        }
       >
         {selected && (
           <>
@@ -189,9 +249,9 @@ export function DatabaseBackups() {
               <Button
                 variant="danger"
                 disabled={disabled}
-                onClick={() => restore.mutate(selected.id)}
+                onClick={() => restore.mutate(selected)}
               >
-                Replace database
+                {selected.full ? "Replace workspace" : "Replace database"}
               </Button>
             </div>
           </>

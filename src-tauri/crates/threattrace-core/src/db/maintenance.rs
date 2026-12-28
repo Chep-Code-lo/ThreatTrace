@@ -14,6 +14,8 @@ use std::{
 };
 use tempfile::NamedTempFile;
 
+mod workspace;
+
 const INVALID: &str = "Select an intact, standalone ThreatTrace database backup.";
 const BUSY: &str = "Wait for other imports and background jobs to finish, then try again.";
 const LOCK_SLICE: Duration = Duration::from_millis(25);
@@ -46,7 +48,7 @@ fn copy_pages(source: &Connection, target: &mut Connection, context: &JobContext
             StepResult::Done => return Ok(()),
             StepResult::More => {
                 let p = backup.progress();
-                context.progress_memory((p.pagecount - p.remaining) as u64, p.pagecount as u64)?;
+                context.page_progress((p.pagecount - p.remaining) as u64, p.pagecount as u64)?;
                 last_progress = Instant::now();
             }
             StepResult::Busy | StepResult::Locked if last_progress.elapsed() < LOCK_TIMEOUT => {
@@ -59,6 +61,22 @@ fn copy_pages(source: &Connection, target: &mut Connection, context: &JobContext
             }
         }
     }
+}
+
+// Only used on private snapshot connections. A large evidence inventory
+// can keep one SELECT or UPDATE busy well past the next file checkpoint.
+fn cancellable_sql<T>(
+    db: &mut Connection,
+    context: &JobContext,
+    run: impl FnOnce(&Connection) -> rusqlite::Result<T>,
+) -> Result<T> {
+    context.check()?;
+    let token = context.cancellation.clone();
+    db.progress_handler(10_000, Some(move || token.is_cancelled()))?;
+    let result = run(db);
+    db.progress_handler(0, None::<fn() -> bool>)?;
+    context.check()?;
+    Ok(result?)
 }
 
 fn audit(db: &Connection, action: &str, id: &str) -> Result<()> {
@@ -189,18 +207,7 @@ fn stage_source(path: &Path, target: &mut impl Write, context: &JobContext) -> R
     }
     source.read_exact(&mut header)?;
     // Only sealed snapshots in rollback journal mode are portable single files.
-    if !header.starts_with(b"SQLite format 3\0") || header[18..20] != [1, 1] {
-        return Err(validation(INVALID));
-    }
-    let page_size = match u16::from_be_bytes([header[16], header[17]]) {
-        1 => 65536,
-        n if n >= 512 && n.is_power_of_two() => u64::from(n),
-        _ => return Err(validation(INVALID)),
-    };
-    let pages = u32::from_be_bytes([header[28], header[29], header[30], header[31]]);
-    if u64::from(pages) * page_size != size {
-        return Err(validation(INVALID));
-    }
+    validate_header(&header, size)?;
     target.write_all(&header)?;
     let mut copied = header.len() as u64;
     let mut buffer = vec![0; 256 * 1024];
@@ -223,7 +230,40 @@ fn stage_source(path: &Path, target: &mut impl Write, context: &JobContext) -> R
     Ok(())
 }
 
+fn validate_header(header: &[u8; 100], size: u64) -> Result<()> {
+    if !header.starts_with(b"SQLite format 3\0") || header[18..20] != [1, 1] {
+        return Err(validation(INVALID));
+    }
+    let page_size = match u16::from_be_bytes([header[16], header[17]]) {
+        1 => 65536,
+        n if n >= 512 && n.is_power_of_two() => u64::from(n),
+        _ => return Err(validation(INVALID)),
+    };
+    let pages = u32::from_be_bytes([header[28], header[29], header[30], header[31]]);
+    if u64::from(pages) * page_size != size {
+        return Err(validation(INVALID));
+    }
+    Ok(())
+}
+
 impl Database {
+    fn snapshot_to(&self, path: &Path, context: &JobContext, action: &str) -> Result<()> {
+        let id = context.id()?;
+        let mut output = Connection::open(path)?;
+        {
+            let mut source = self.connect()?;
+            let snapshot = source.transaction()?;
+            require_idle(&snapshot, &id)?;
+            copy_pages(&snapshot, &mut output, context)?;
+        }
+        output.pragma_update(None, "journal_mode", "DELETE")?;
+        output.execute("DELETE FROM background_jobs WHERE id=?", [&id])?;
+        audit(&output, action, &id)?;
+        validate_snapshot(&mut output, context)?;
+        output.close().map_err(|(_, e)| e)?;
+        Ok(())
+    }
+
     pub fn backup_to(&self, destination: &Path, context: &JobContext) -> Result<()> {
         let parent = destination
             .parent()
@@ -236,20 +276,7 @@ impl Database {
         reject_sidecars(destination)?;
         let id = context.id()?;
         let temporary = NamedTempFile::new_in(parent)?;
-        {
-            let mut output = Connection::open(temporary.path())?;
-            {
-                let mut source = self.connect()?;
-                let snapshot = source.transaction()?;
-                require_idle(&snapshot, &id)?;
-                copy_pages(&snapshot, &mut output, context)?;
-            }
-            output.pragma_update(None, "journal_mode", "DELETE")?;
-            output.execute("DELETE FROM background_jobs WHERE id=?", [&id])?;
-            audit(&output, "database_backup", &id)?;
-            validate_snapshot(&mut output, context)?;
-            output.close().map_err(|(_, e)| e)?;
-        }
+        self.snapshot_to(temporary.path(), context, "database_backup")?;
         temporary.as_file().sync_all()?;
         context.check()?;
         reject_sidecars(destination)?;
@@ -283,25 +310,39 @@ impl Database {
         let stage = tempfile::tempdir_in(parent)?;
         let staged = stage.path().join("snapshot.db");
         stage_source(path, &mut File::create(&staged)?, context)?;
+        let prepared = Self::prepare_restore(&staged, context)?;
+        let source = prepared.connect()?;
+        audit(&source, "database_restore", &id)?;
+        self.publish_restore(&source, context)
+    }
+
+    fn prepare_restore(staged: &Path, context: &JobContext) -> Result<Database> {
         {
             let mut candidate =
-                Connection::open_with_flags(&staged, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+                Connection::open_with_flags(staged, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
             validate_snapshot(&mut candidate, context)?;
         }
         // Migrate and recover interrupted work on the private copy only.
-        let prepared = Database::open(&staged)?;
-        let source = prepared.connect()?;
+        let prepared = Database::open(staged)?;
+        let mut source = prepared.connect()?;
         source.execute("UPDATE threat_feeds SET enabled=0 WHERE enabled<>0", [])?;
         source.execute("UPDATE threat_feeds SET status='failed',error='Import interrupted by snapshot.' WHERE status='running'",[])?;
         source.execute(
             "UPDATE settings SET value=json_set(value,'$.enabled',json('false')) WHERE key='ai'",
             [],
         )?;
-        source.execute(
-            "UPDATE evidence SET integrity=NULL,last_verified_at=NULL",
-            [],
-        )?;
-        audit(&source, "database_restore", &id)?;
+        cancellable_sql(&mut source, context, |source| {
+            source.execute(
+                "UPDATE evidence SET integrity=NULL,last_verified_at=NULL",
+                [],
+            )
+        })?;
+        drop(source);
+        Ok(prepared)
+    }
+
+    fn publish_restore(&self, source: &Connection, context: &JobContext) -> Result<()> {
+        let id = context.id()?;
         context.check()?;
         let waiting = Instant::now();
         let _exclusive = loop {
@@ -322,7 +363,7 @@ impl Database {
             .map_err(|_| CoreError::Worker("Database status cache unavailable".into()))?;
         self.invalidate()?;
         *health = None;
-        copy_pages(&source, &mut live, context)
+        copy_pages(source, &mut live, context)
     }
 }
 

@@ -1,9 +1,11 @@
-//! Recovery and database-only snapshot tests. All paths are disposable test data.
+//! Recovery and snapshot tests. All paths are disposable test data.
 #[path = "recovery/termination.rs"]
 mod termination;
 #[cfg(windows)]
 #[path = "recovery/windows_acl.rs"]
 mod windows_acl;
+#[path = "recovery/workspace_cancel.rs"]
+mod workspace_cancel;
 use rusqlite::{Connection, OpenFlags};
 use sha2::{Digest, Sha256};
 use std::{
@@ -63,13 +65,23 @@ async fn done(db: &Database, job: BackgroundJob) -> Result<BackgroundJob> {
 // database job row disappears with the previous workspace until finalization.
 async fn maintenance(db: &Database, path: &Path, restore: bool) -> Result<Duration> {
     let service = JobService::single_worker(db.clone());
-    let kind = if restore { "restore" } else { "backup" };
+    let full = path.extension().is_some_and(|ext| ext == "ttworkspace");
+    let kind = match (full, restore) {
+        (false, false) => "backup",
+        (false, true) => "restore",
+        (true, false) => "workspace_backup",
+        (true, true) => "workspace_restore",
+    };
     let db = db.clone();
     let path = path.to_owned();
     let started = Instant::now();
     let job = service
         .start(kind, kind.into(), 0, move |ctx| {
-            if restore {
+            if full && restore {
+                db.restore_workspace(&path, &ctx)?;
+            } else if full {
+                db.backup_workspace(&path, &ctx)?;
+            } else if restore {
                 db.restore_from(&path, &ctx)?;
             } else {
                 db.backup_to(&path, &ctx)?;
@@ -144,7 +156,7 @@ fn seed_rows(db: &Database, n: usize, prefix: &str) -> Result<()> {
     Ok(())
 }
 
-async fn snapshot_round_trip(count: usize) -> Result<()> {
+async fn snapshot_round_trip(count: usize, full: bool) -> Result<()> {
     let dir = tempfile::tempdir()?;
     let original = dir.path().join("original.db");
     let live = Database::open(&original)?;
@@ -220,7 +232,7 @@ async fn snapshot_round_trip(count: usize) -> Result<()> {
             false,
         )?;
     }
-    let managed = dir.path().join("managed");
+    let managed = dir.path().join("evidence");
     let evidence = EvidenceService::new(live.clone(), managed.clone());
     let acquire = evidence
         .start(
@@ -251,11 +263,18 @@ async fn snapshot_round_trip(count: usize) -> Result<()> {
     let history = live.local_feed_history()?;
     assert_eq!(history.len(), 1);
     seed_rows(&live, count - 7, "")?;
-    let archive = dir.path().join("snapshot.ttbackup");
+    let archive = dir.path().join(if full {
+        "snapshot.ttworkspace"
+    } else {
+        "snapshot.ttbackup"
+    });
     let backup_time = maintenance(&live, &archive, false).await?;
-    check_sqlite(&archive)?;
+    if !full {
+        check_sqlite(&archive)?;
+    }
     let snapshot_hash = file_hash(&archive)?;
-    let restored_path = dir.path().join("restored.db");
+    let restored_root = dir.path().join("destination");
+    let restored_path = restored_root.join("restored.db");
     let dst = Database::open(&restored_path)?;
     let restore_time = maintenance(&dst, &archive, true).await?;
     assert_eq!(file_hash(&archive)?, snapshot_hash);
@@ -312,6 +331,52 @@ async fn snapshot_round_trip(count: usize) -> Result<()> {
     assert_eq!(feed.records, history[0].records);
     let metadata = restored.evidence_record(&evidence_id)?;
     assert_eq!(metadata.sha256, hash);
+    if full {
+        assert_eq!(metadata.integrity, Some(true));
+        assert!(metadata.last_verified_at.is_some());
+        let managed_root = restored_root.join("evidence");
+        let service = EvidenceService::new(restored.clone(), managed_root.clone());
+        let inspection = service.inspect(&evidence_id, "test")?;
+        assert_eq!(inspection.cases, [case.id]);
+        assert_eq!(
+            inspection.detail.custody_total,
+            live.evidence_detail(&evidence_id, "test")?.custody_total
+        );
+        assert!(service.verify(&evidence_id, "test")?.valid);
+        let conn = Connection::open(&restored_path)?;
+        let name = conn.query_row(
+            "SELECT managed_filename FROM evidence WHERE id=?",
+            [&evidence_id],
+            |r| r.get::<_, String>(0),
+        )?;
+        assert_eq!(file_hash(&managed_root.join(name))?, hash);
+        assert_eq!(file_hash(&file)?, hash);
+        assert!(conn
+            .prepare("SELECT 1 FROM audit_logs WHERE action='workspace_restore'")?
+            .exists([])?);
+        drop(conn);
+        if count < 1000 {
+            // Database-only recovery must also resolve a verified generation
+            // while clearing its previous verification result.
+            let legacy = dir.path().join("after-full.ttbackup");
+            maintenance(&restored, &legacy, false).await?;
+            maintenance(&restored, &legacy, true).await?;
+            assert_eq!(restored.evidence_record(&evidence_id)?.integrity, None);
+            assert!(service.verify(&evidence_id, "test")?.valid);
+            // Newly published generations are also valid inputs to a later backup.
+            let next = dir.path().join("next.ttworkspace");
+            maintenance(&restored, &next, false).await?;
+            maintenance(&restored, &next, true).await?;
+            assert!(service.verify(&evidence_id, "test")?.valid);
+        }
+        println!(
+            "Full workspace events={count} bytes={} backup_ms={} restore_ms={} SHA-256 unchanged",
+            fs::metadata(archive)?.len(),
+            backup_time.as_millis(),
+            restore_time.as_millis()
+        );
+        return Ok(());
+    }
     assert_eq!(
         (metadata.integrity, metadata.last_verified_at),
         (None, None)
@@ -355,16 +420,55 @@ async fn snapshot_round_trip(count: usize) -> Result<()> {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn snapshot_restores_linked_records_without_managed_bytes() -> Result<()> {
-    snapshot_round_trip(7).await
+    snapshot_round_trip(7, false).await
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "manual large snapshot exercise with temporary database files"]
 async fn large_snapshot_round_trip() -> Result<()> {
-    let count = match std::env::var("THREATTRACE_SNAPSHOT_EVENTS").as_deref() {
+    snapshot_round_trip(snapshot_size(), false).await
+}
+
+fn snapshot_size() -> usize {
+    match std::env::var("THREATTRACE_SNAPSHOT_EVENTS").as_deref() {
         Ok("1000000") => 1_000_000,
         Ok("100000") | Err(std::env::VarError::NotPresent) => 100_000,
         _ => panic!("choose 100000 or 1000000"),
-    };
-    snapshot_round_trip(count).await
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn full_workspace_round_trip_restores_relationships_and_managed_bytes() -> Result<()> {
+    snapshot_round_trip(7, true).await
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "manual full-workspace snapshot with synthetic records"]
+async fn large_full_workspace_round_trip() -> Result<()> {
+    snapshot_round_trip(snapshot_size(), true).await
+}
+
+#[tokio::test]
+async fn full_workspace_empty_inventory_leaves_unrelated_files_alone() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let source = Database::open(temp.path().join("empty.db"))?;
+    let root = temp.path().join("evidence");
+    fs::create_dir(&root)?;
+    let unrelated = root.join("unrelated.txt");
+    fs::write(&unrelated, b"leave here")?;
+    let archive = temp.path().join("empty.ttworkspace");
+    maintenance(&source, &archive, false).await?;
+    let destination = temp.path().join("destination");
+    let path = destination.join("workspace.db");
+    let target = Database::open(&path)?;
+    let existing = destination.join("evidence");
+    fs::create_dir(&existing)?;
+    let sentinel = existing.join("unrelated.txt");
+    fs::write(&sentinel, b"preserve")?;
+    seed_rows(&target, 4, "")?;
+    maintenance(&target, &archive, true).await?;
+    assert_eq!(target.query_events(&EventQuery::default())?.total, 0);
+    assert_eq!(fs::read(unrelated)?, b"leave here");
+    assert_eq!(fs::read(sentinel)?, b"preserve");
+    assert_eq!(fs::read_dir(&existing)?.count(), 1);
+    check_sqlite(&path)
 }

@@ -1,7 +1,8 @@
 // Run with node scripts/desktop-smoke.mjs --profile. Debug-only isolated data.
 // Only aggregate timings, sizes, process counters and public page labels leave the WebView.
 import assert from "node:assert/strict";
-import { writeFile } from "node:fs/promises";
+import { open, writeFile } from "node:fs/promises";
+import { setTimeout as delay } from "node:timers/promises";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { createHash } from "node:crypto";
@@ -9,26 +10,87 @@ import { createReadStream } from "node:fs";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 
-async function processMemory(pid) {
-  // Scope the working set and private-byte samples to this test process and
-  // its own WebView2 descendants. Shared pages may be counted more than once.
+async function processMemory(pid, idleDatabase) {
+  // Include all descendants of this test process, including the debug
+  // console host. Working-set sums may count shared pages more than once.
   assert.ok(Number.isSafeInteger(pid) && pid > 0);
   const script = [
     "$ErrorActionPreference='Stop'",
     "$app=Get-Process -Id " + pid,
     "$tree=@($app.Id)",
-    "$web=Get-CimInstance Win32_Process -Filter \"Name='msedgewebview2.exe'\"",
-    "do {$children=@($web|Where-Object {$_.ParentProcessId -in $tree -and $_.ProcessId -notin $tree}|ForEach-Object {$_.ProcessId}); $tree+=$children} while($children.Count)",
-    "$views=@($tree|Where-Object {$_ -ne $app.Id}|ForEach-Object {Get-Process -Id $_ -ErrorAction SilentlyContinue})",
+    "$ids=Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId",
+    "do {$children=@($ids|Where-Object {$_.ParentProcessId -in $tree -and $_.ProcessId -notin $tree}|ForEach-Object {$_.ProcessId}); $tree+=$children} while($children.Count)",
+    "$processes=@($tree|Where-Object {$_ -ne $app.Id}|ForEach-Object {Get-Process -Id $_ -ErrorAction SilentlyContinue})",
+    "$views=@($processes|Where-Object {$_.ProcessName -eq 'msedgewebview2'})",
     'if(!$views.Count){throw "No test WebView2 processes found"}',
-    "[PSCustomObject]@{hostWorkingBytes=$app.WorkingSet64; hostPrivateBytes=$app.PrivateMemorySize64; hostPeakWorkingBytes=$app.PeakWorkingSet64; webviewProcesses=$views.Count; webviewWorkingBytes=($views|Measure-Object WorkingSet64 -Sum).Sum; webviewPrivateBytes=($views|Measure-Object PrivateMemorySize64 -Sum).Sum} | ConvertTo-Json -Compress",
+    "$working=($processes|Measure-Object WorkingSet64 -Sum).Sum",
+    "$private=($processes|Measure-Object PrivateMemorySize64 -Sum).Sum",
+    // A read-only, zero-share open on the isolated idle database rules out
+    // outstanding Windows handles at this instant. Never write or rename it.
+    "$probe=$null",
+    "if ($env:TT_SOAK_DB) {try {$file=[IO.File]::Open($env:TT_SOAK_DB,'Open','Read','None'); $file.Dispose(); $probe='closed'} catch [IO.IOException] {$probe='busy'}}",
+    "[PSCustomObject]@{dbHandleProbe=$probe; hostWorkingBytes=$app.WorkingSet64; hostPrivateBytes=$app.PrivateMemorySize64; hostPeakWorkingBytes=$app.PeakWorkingSet64; hostHandles=$app.HandleCount; hostThreads=$app.Threads.Count; webviewProcesses=$views.Count; webviewWorkingBytes=($views|Measure-Object WorkingSet64 -Sum).Sum; webviewPrivateBytes=($views|Measure-Object PrivateMemorySize64 -Sum).Sum; webviewHandles=($views|Measure-Object HandleCount -Sum).Sum; treeProcesses=1+$processes.Count; treeWorkingBytes=$app.WorkingSet64+$working; treePrivateBytes=$app.PrivateMemorySize64+$private} | ConvertTo-Json -Compress",
   ].join("; ");
   const { stdout } = await promisify(execFile)(
     "powershell.exe",
     ["-NoProfile", "-NonInteractive", "-Command", script],
-    { windowsHide: true, timeout: 30000 },
+    {
+      windowsHide: true,
+      timeout: 30000,
+      env: { ...process.env, TT_SOAK_DB: idleDatabase ?? "" },
+    },
   );
   return JSON.parse(stdout);
+}
+
+export async function sampleMemory(app, rpc, stage, idleDatabase) {
+  const { usedSize, totalSize } = await rpc("Runtime.getHeapUsage");
+  const { documents, nodes, jsEventListeners } = await rpc(
+    "Memory.getDOMCounters",
+  );
+  // A missed cleanup can leave a global listener after a page unmounts.
+  // Release all handles to the inspected objects and callbacks after counting.
+  const globals = {};
+  try {
+    for (const expression of ["window", "document"]) {
+      const { result } = await rpc("Runtime.evaluate", {
+        expression,
+        objectGroup: "desktop-listener-count",
+      });
+      const { listeners } = await rpc("DOMDebugger.getEventListeners", {
+        objectId: result.objectId,
+        depth: 0,
+      });
+      globals[expression] = listeners.length;
+    }
+  } finally {
+    await rpc("Runtime.releaseObjectGroup", {
+      objectGroup: "desktop-listener-count",
+    });
+  }
+  return {
+    stage,
+    jsUsed: usedSize,
+    jsTotal: totalSize,
+    documents,
+    nodes,
+    jsEventListeners,
+    globals,
+    ...(await processMemory(app.pid, idleDatabase)),
+  };
+}
+
+async function debugBuild() {
+  const hash = createHash("sha256");
+  for await (const bytes of createReadStream(
+    new URL("../target/debug/threattrace.exe", import.meta.url),
+  ))
+    hash.update(bytes);
+  const { stdout } = await promisify(execFile)("git", ["rev-parse", "HEAD"], {
+    cwd: fileURLToPath(new URL("..", import.meta.url)),
+    windowsHide: true,
+  });
+  return { debugBinarySha256: hash.digest("hex"), revision: stdout.trim() };
 }
 
 const routes = {
@@ -45,6 +107,98 @@ const routes = {
   feeds: "Local threat intelligence",
   settings: "Workspace settings",
 };
+
+// Host-only control. Query just the launched PID through Windows performance
+// counters and GetGuiResources. Do not enumerate processes or inspect handles.
+async function sampleDialogHost(pid, stage) {
+  assert.ok(Number.isSafeInteger(pid) && pid > 0);
+  const script = [
+    "$ErrorActionPreference='Stop'",
+    "Add-Type -Namespace ThreatTrace -Name ResourceCounter -MemberDefinition '[DllImport(\"user32.dll\", SetLastError=true)] public static extern uint GetGuiResources(IntPtr process, uint flags);'",
+    "$app=Get-Process -Id " + pid,
+    "$gdi=[ThreatTrace.ResourceCounter]::GetGuiResources($app.Handle,0)",
+    "$user=[ThreatTrace.ResourceCounter]::GetGuiResources($app.Handle,1)",
+    "if (!$gdi -or !$user) {throw 'GUI object counts unavailable'}",
+    "[PSCustomObject]@{hostGdi=$gdi; hostUser=$user; hostHandles=$app.HandleCount; hostThreads=$app.Threads.Count; hostPrivateBytes=$app.PrivateMemorySize64; hostWorkingBytes=$app.WorkingSet64} | ConvertTo-Json -Compress",
+  ].join("; ");
+  const { stdout } = await promisify(execFile)(
+    "powershell.exe",
+    ["-NoProfile", "-NonInteractive", "-Command", script],
+    { windowsHide: true, timeout: 30000 },
+  );
+  return { stage, ...JSON.parse(stdout) };
+}
+
+// Separate native file-dialog churn from React navigation and ingestion.
+// Only the latest evidence selection grant is retained by the desktop host.
+export async function profileDialogs({
+  app,
+  isolated,
+  rpc,
+  nativeDialog,
+  invoke,
+  observeIdle,
+  count,
+  hostOnly,
+}) {
+  assert.ok(
+    Number.isInteger(count) && count >= 16 && count <= 96 && count % 16 === 0,
+  );
+  const started = performance.now();
+  const elapsed = () => Math.round(performance.now() - started);
+  const probe = path.join(isolated, "data", "threattrace.db");
+  const file = path.join(isolated, "synthetic-dialog-test.txt");
+  await writeFile(file, "Synthetic dialog timing fixture.\n", { flag: "wx" });
+  const memory = [],
+    idle = [],
+    batches = [];
+  const record = async (stage) => {
+    memory.push({
+      ...(hostOnly
+        ? await sampleDialogHost(app.pid, stage)
+        : await sampleMemory(app, rpc, stage, probe)),
+      elapsedMs: elapsed(),
+    });
+  };
+  await record("start");
+  for (let index = 0; index < 64; index++)
+    assert.ok((await invoke("get_database_status")).healthy);
+  await record("64 database status calls");
+  let batchStarted = elapsed();
+  for (let number = 1; number <= count; number++) {
+    const [selection] = await Promise.all([
+      invoke("select_evidence_file"),
+      nativeDialog("Select original evidence", file, "Open"),
+    ]);
+    assert.equal(selection.name, path.basename(file));
+    if ([1, 4, 8, 12].includes(number) || number % 16 === 0)
+      await record("dialog " + number);
+    if (number % 16 === 0) {
+      batches.push({ dialogs: number, elapsedMs: elapsed() - batchStarted });
+      idle.push({ dialogs: number, ...(await observeIdle(32_000)) });
+      await record("settled " + number);
+      batchStarted = elapsed();
+    }
+  }
+  if (count > 16) {
+    idle.push({ dialogs: count, ...(await observeIdle(60_000)) });
+    await record("extended idle");
+  }
+  const result = {
+    ...(await debugBuild()),
+    memory,
+    idle,
+    hostOnly,
+    batches,
+    elapsedMs: elapsed(),
+  };
+  await writeFile(
+    path.join(isolated, "desktop-dialogs.json"),
+    JSON.stringify(result, null, 2),
+    { flag: "wx" },
+  );
+  console.log(JSON.stringify({ isolated, ...result }, null, 2));
+}
 
 export async function profileDesktop({
   app,
@@ -66,19 +220,7 @@ export async function profileDesktop({
     layouts: [],
     ipc: {},
   };
-  const debugBinary = new URL(
-    "../target/debug/threattrace.exe",
-    import.meta.url,
-  );
-  const hash = createHash("sha256");
-  for await (const bytes of createReadStream(debugBinary)) hash.update(bytes);
-  results.debugBinarySha256 = hash.digest("hex");
-  results.revision = (
-    await promisify(execFile)("git", ["rev-parse", "HEAD"], {
-      cwd: fileURLToPath(new URL("..", import.meta.url)),
-      windowsHide: true,
-    })
-  ).stdout.trim();
+  Object.assign(results, await debugBuild());
   // A test-only DevTools commit counter, installed before React loads. No
   // event data, component props or internal state are collected.
   await rpc("Page.enable");
@@ -121,13 +263,7 @@ export async function profileDesktop({
     };
   }
   async function recordMemory(stage) {
-    const { usedSize, totalSize } = await rpc("Runtime.getHeapUsage");
-    results.memory.push({
-      stage,
-      jsUsed: usedSize,
-      jsTotal: totalSize,
-      ...(await processMemory(app.pid)),
-    });
+    results.memory.push(await sampleMemory(app, rpc, stage));
   }
   await recordMemory("empty dashboard");
   const filename = path.join(isolated, "synthetic-ui-profile.jsonl");
@@ -331,4 +467,196 @@ export async function profileDesktop({
   );
   console.log(JSON.stringify({ isolated, ...results }, null, 2));
   assert.deepEqual(layoutProblems, [], "Unusable viewport configurations");
+}
+
+// Exercise the same nine persisted events, one case and one evidence record
+// after each restore. Keep one app and renderer alive across all four cycles.
+export async function soakDesktop({
+  app,
+  isolated,
+  initialMemory,
+  debugStartupMs,
+  rpc,
+  evaluate,
+  invoke,
+  waitFor,
+  click,
+  bodyHas,
+  navigate,
+  nativeDialog,
+  fill,
+  observeIdle,
+  sha,
+  full,
+  maintenance,
+}) {
+  const results = {
+    ...(await debugBuild()),
+    debugStartupMs,
+    backup: full ? "workspace" : "database",
+    memory: [initialMemory],
+    idle: [],
+    cycles: [],
+  };
+  const probe = path.join(isolated, "data", "threattrace.db");
+  const file = path.join(isolated, "soak.jsonl");
+  const large = path.join(isolated, "cancel.jsonl");
+  const batch = Array.from(
+    { length: 1000 },
+    (_, index) =>
+      JSON.stringify({
+        message: "Synthetic soak " + index + " marker" + (index % 10),
+        host: "synthetic-" + (index % 30),
+        severity: index % 2 ? "high" : "info",
+        source: "soak",
+        timestamp: new Date(Date.UTC(2026, 0, 1, 0, 0, index)).toISOString(),
+      }) + "\n",
+  ).join("");
+  await writeFile(file, batch, { flag: "wx" });
+  const out = await open(large, "wx");
+  try {
+    for (let i = 0; i < 100; i++) await out.writeFile(batch);
+  } finally {
+    await out.close();
+  }
+  results.batchSha256 = createHash("sha256").update(batch).digest("hex");
+  const measure = async (stage, idle = false) =>
+    results.memory.push(
+      await sampleMemory(app, rpc, stage, idle ? probe : undefined),
+    );
+  const button = (name) => waitFor(() => click(name), name);
+  const select = (query) =>
+    waitFor(
+      () =>
+        evaluate(
+          `(()=>{const node=document.querySelector(${JSON.stringify(query)});if(!node)return false;node.click();return true})()`,
+        ),
+      query,
+    );
+  const view = async (route) => {
+    await navigate("/" + route);
+    await waitFor(
+      () =>
+        evaluate(
+          `document.querySelector('main h1')?.textContent===${JSON.stringify(routes[route])}`,
+        ),
+      route,
+    );
+  };
+  async function idle(stage, ms) {
+    await view("dashboard");
+    await waitFor(() => bodyHas("Recent events"), "idle dashboard");
+    await delay(1200);
+    results.idle.push({ stage, ...(await observeIdle(ms)) });
+    await measure(stage, true);
+  }
+  async function runImport(filename, cancel) {
+    const before = new Set((await invoke("list_import_jobs")).map((j) => j.id));
+    await view("imports");
+    await button("Select files");
+    await nativeDialog("Select security log files", filename, "Open");
+    await button("Preview & map");
+    await waitFor(() => bodyHas("Synthetic soak 0"), "synthetic preview");
+    await button("Queue import");
+    if (cancel) {
+      await select('table[aria-label="Import history"] .selectable-row button');
+    }
+    const job = await waitFor(
+      async () =>
+        (await invoke("list_import_jobs")).find(
+          (j) => !before.has(j.id) && j.finishedAt !== null,
+        ),
+      "terminal import history",
+      90000,
+    );
+    assert.equal(job.status, cancel ? "cancelled" : "completed");
+    if (!cancel) assert.equal(job.imported, 1000);
+    await waitFor(
+      () =>
+        evaluate(
+          `!!document.querySelector('.job-status.status-${job.status}') && !document.querySelector('.job-status.status-running,.job-status.status-pending')`,
+        ),
+      "settled import UI",
+    );
+    return job;
+  }
+  await idle("populated", 2500);
+  for (let cycle = 1; cycle <= 4; cycle++) {
+    const snapshot = path.join(
+      isolated,
+      "snapshot-" + cycle + (full ? ".ttworkspace" : ".ttbackup"),
+    );
+    await maintenance(snapshot, { full });
+    await runImport(file, false);
+    await measure("import " + cycle);
+    await view("events");
+    for (const query of ["marker1", "marker2", "marker3"]) {
+      await waitFor(
+        () =>
+          evaluate("!!document.querySelector('[aria-label=\"Search query\"]')"),
+        "search input",
+      );
+      await fill('[aria-label="Search query"]', query);
+      await button("Search");
+      await waitFor(
+        () =>
+          evaluate(
+            `document.querySelector('.count-badge')?.textContent.trim()==='100' && document.querySelector('.selectable-row')?.textContent.includes('${query}')`,
+          ),
+        "matching projection",
+      );
+    }
+    await view("investigations");
+    await select('table[aria-label="Investigations"] .selectable-row');
+    await waitFor(() => bodyHas("Synthetic observation"), "case timeline");
+    await button("All cases");
+    await waitFor(
+      () => evaluate("!document.querySelector('.case-workspace')"),
+      "case closed",
+    );
+    await view("evidence");
+    await select('table[aria-label="Evidence inventory"] .selectable-row');
+    await waitFor(() => bodyHas("Reviewing analyst"), "evidence review");
+    await fill('[role="dialog"] form input', "Test analyst");
+    await button("Inspect evidence");
+    await waitFor(() => bodyHas(sha), "matching evidence digest");
+    await select('[role="dialog"] button[aria-label="Close dialog"]');
+    await view("reports");
+    await button("Preview report");
+    await waitFor(() => bodyHas("Included event records"), "overview preview");
+    await measure("preview " + cycle);
+    const cancelled = await runImport(large, true);
+    const events = await invoke("query_events", { request: { limit: 1 } });
+    assert.equal(events.total, 1009 + cancelled.imported);
+    await maintenance(snapshot, { restore: true, full });
+    assert.equal(
+      (await invoke("query_events", { request: { limit: 1 } })).total,
+      9,
+    );
+    assert.equal(
+      (await invoke("query_evidence", { request: { limit: 1 } })).items[0]
+        ?.sha256,
+      sha,
+    );
+    assert.equal((await invoke("get_database_status")).healthy, true);
+    results.cycles.push({
+      cycle,
+      imported: 1000,
+      cancelled: cancelled.status,
+      committedOnCancel: cancelled.imported,
+      restored: 9,
+    });
+    await idle("restored " + cycle, 2500);
+  }
+  // Exceed the 30 s inactive query retention period before collecting a
+  // separate diagnostic sample. Compare natural idle and forced GC explicitly.
+  await idle("settled", 32000);
+  await rpc("HeapProfiler.collectGarbage");
+  await measure("after forced renderer GC", true);
+  await writeFile(
+    path.join(isolated, "desktop-soak.json"),
+    JSON.stringify(results, null, 2),
+    { flag: "wx" },
+  );
+  console.log(JSON.stringify({ isolated, ...results }, null, 2));
 }

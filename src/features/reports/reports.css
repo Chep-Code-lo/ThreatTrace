@@ -1,6 +1,6 @@
 .report-grid {
   display: grid;
-  grid-template-columns: minmax(406px, 0.85fr) minmax(0, 1.3fr);
+  grid-template-columns: minmax(29rem, 0.9fr) minmax(0, 1.3fr);
   gap: 18px;
   align-items: start;
 }
@@ -11,6 +11,10 @@
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 14px;
+  align-items: end;
+}
+.report-fields:first-child {
+  grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr);
 }
 .report-grid .detection-scan :is(input, select) {
   width: 100%;
@@ -25,17 +29,27 @@
   overflow: auto;
   overflow-wrap: anywhere;
 }
+.report-preview .detection-actions > strong {
+  font-size: 1.125rem;
+  font-weight: 600;
+}
+.report-preview h3 {
+  font-size: 1.0625rem;
+  font-weight: 600;
+  margin-bottom: 8px;
+}
 .report-row {
   display: grid;
-  grid-template-columns: minmax(90px, 1fr) 2fr;
+  grid-template-columns: minmax(7rem, 1fr) minmax(0, 2fr);
   gap: 16px;
-  border-top: 1px solid #293950;
+  border-top: 1px solid var(--color-border);
   padding: 10px 0;
   line-height: 1.5;
-  font-size: 13px;
+  font-size: 0.875rem;
+  font-variant-numeric: tabular-nums;
 }
 .report-row span {
-  color: #a8bace;
+  color: var(--color-muted);
 }
 .report-row div {
   white-space: pre-wrap;
@@ -43,10 +57,10 @@
 .report-row code {
   display: block;
   margin-top: 5px;
-  font-size: 11px;
-  color: #60c9f4;
+  font-size: 0.8125rem;
+  color: var(--color-primary);
 }
-@media (max-width: 1110px) {
+@media (max-width: 1180px) {
   .report-grid {
     grid-template-columns: minmax(0, 1fr);
   }

@@ -8,13 +8,17 @@ Run the following on the build host from the repository root. The package checke
 
 ```powershell
 . .\scripts\Import-BuildEnvironment.ps1
+node scripts/verify-release-inputs.mjs
 npm.cmd ci
+node --test scripts/test-release-observer.mjs
 npm.cmd run tauri build -- --ci --bundles "nsis,msi" -- --locked
 .\scripts\Test-WindowsPackages.ps1 | Set-Content -LiteralPath target\release-manifest.json -Encoding UTF8
 .\scripts\Test-WindowsPackages.ps1 -ExpectedManifest target\release-manifest.json
 ```
 
 Compare each digest to a trusted record from the selected build. Re-reading a newly generated manifest verifies consistency only. SHA-256 alone cannot authenticate an unsigned publisher. The validator checks product and version resources, the x64 app PE header, MSI platform, package scope, upgrade rule, application File row, embedded Media cabinet and Authenticode state. The current gate expects unsigned test packages. The NSIS launcher itself can be x86. Verify the installed payload separately. Tauri may patch the payload with its bundle type, so compare installed hashes across reinstalls of the same package.
+
+The input check compares the workspace, package and Tauri identities, verifies npm integrity metadata and looks for both x64 platforms' native CLI, Rolldown, Lightning CSS and Tailwind packages. It records the active Node, Rust and Cargo versions and SHA-256 of each lockfile after normalizing line endings to LF. The Windows 2025 and Ubuntu 24.04 CI jobs use `npm ci`, Cargo `--locked` and a final tracked lockfile diff. Linux builds without bundling. Windows builds both unsigned packages. The hosted images, Node 24 patch release, stable Rust and system libraries can change. These checks track input drift without establishing bit-for-bit reproducibility.
 
 ## 2. Disposable unattended lifecycle check
 
@@ -40,18 +44,60 @@ The CLI runs these checks in a noninteractive SYSTEM session. NSIS uses a guest-
 | 230 | Guest step completed successfully |
 | 10000 plus installer exit code | A package process returned an error |
 
-## 3. Interactive VM matrix
+## 3. Interactive standard-user VM matrix
 
-Test both package families independently. Prepare a disposable Windows x64 VM with WebView2, an administrator for installation when required, and a separate standard user. Keep the network disconnected and clipboard and shared writes off. Take a clean snapshot. Copy only the checked installer, the observer script and [synthetic test data](../test-data/README.md) to the guest. Verify all hashes again inside the guest.
+Use a fresh snapshot per package and another per upgrade. Prepare an isolated Windows x64 VM with WebView2 and a verified offline Node 24 distribution on PATH. Use a separate **standard user** for every app operation and 64-bit Windows PowerShell. An administrator can approve the per-machine MSI prompt. Leave the default current-user NSIS installation under the standard account. Disconnect networking, clipboard and writable host shares before the clean snapshot. Never run a test installer on the build host.
 
-1. Install with the standard package defaults. Record any elevation prompt, destination, Start menu entries, uninstall entry and Windows build. MSI is per-machine and NSIS defaults to the current user. Launch the app from a standard user account.
-2. Check the empty dashboard and Settings. Confirm the expected schema in the current [handoff](DEVELOPMENT_STATUS.md) and the workspace under `%LOCALAPPDATA%\app.threattrace.desktop`. Record startup and idle memory using the observer below.
-3. Import `sample-events.evtx` twice. Verify seven stored events, seven duplicate occurrences on repeat, source SHA-256, the exact binary frame, separate rendered XML, EventID 4104, and EventRecordID 9007199254740993. Confirm search, rule version, alert review, IOC observations and a repeated rescan without new duplicates.
-4. Create a synthetic case, add a note, link an event, acquire the sample as evidence and run SHA-256 verification. Export a verified copy outside application storage. Compare it byte-for-byte with the source, export a report and inspect its scope and references.
-5. Save an unencrypted database backup to a new guest-only file. Preserve managed evidence separately. Change one test note, restore the backup with confirmation and check the expected rollback. Reverify the managed copy. Close and reopen the app with the same standard user. Confirm event, case, note, alert, IOC, custody and report activity persist.
-6. In a separate clean snapshot, install the preceding compatible version of the same package family, populate a synthetic workspace and back it up. Upgrade to the candidate. Verify migration history, event search, rule history, observations, case notes and evidence. Reinstalling the same version does not test upgrade.
-7. With the app closed, record hashes of the managed evidence and the test database plus any WAL sidecar. Perform a normal uninstall without selecting data deletion. Confirm the application and shortcuts were removed. Before relaunch, verify the retained files. Reinstall the same package, relaunch and verify logical data, evidence hashes and workspace location again.
-8. Revert the VM and repeat for the other installer. Record each step as passed, failed, environment blocked or not run. Keep failures visible, including the exact stage and installer exit code, without collecting personal logs.
+In a guest-only directory place the trusted manifest, the **one** selected installer under its original filename, `Test-InteractiveRelease.ps1`, `Measure-ReleaseSession.ps1`, `verify-release-workspace.mjs` and the unmodified [synthetic sample-events.evtx](../test-data/README.md). Verify the files against the build host's trusted digests. Open a shell there. Use `nsis` in the other clean snapshot.
+
+```powershell
+$results = (New-Item -ItemType Directory -Path .\observations).FullName
+$guest = @{
+    DisposableGuest = $true
+    Package = 'msi'
+    Manifest = (Get-Item .\release-manifest.json).FullName
+    Results = $results
+}
+.\Test-InteractiveRelease.ps1 @guest -Stage Clean
+```
+
+For each subsequent checkpoint run `.\Test-InteractiveRelease.ps1 @guest -Stage NAME` with the exact stage name below. Close the app first unless the stage is **Display**. The harness never starts or stops an app, installs packages, changes scaling or enables a debug service. It rejects a connected or unrecognized VM, administrative group membership, the SYSTEM session and missing prior checkpoints. Each result uses a new JSON filename. Keep full backups and results inside the disposable guest.
+
+| Stage | Operator action and expected result |
+| --- | --- |
+| `Installed` | Install the candidate with default settings, **clear automatic launch**, and record prompts, location, shortcuts and uninstall registration. Start the checkpoint before first launch. Launch from Start when prompted, wait for idle sampling, confirm an empty dashboard, schema 9 and Settings, then close normally. The script checks the installed version and size, watches the actual executable and requires live WebView2 descendants and the expected per-user database. |
+| `Populated` | Open the app and import only `sample-events.evtx` twice with deduplication. Verify seven stored, seven skipped on repeat, search, raw frame, rendered XML, EventID 4104 and EventRecordID 9007199254740993. Review an alert, inspect rule history and IOC observations and rescan without changing rules. Bookmark one event in one new case. Add exactly one note, `P26 retained`. Acquire the same fixture once from the case, run **Verify SHA-256** once and export a verified copy. Compare it to the source. Export and inspect a scoped report. In Settings choose **Full workspace backup**, save `observations\sample.ttworkspace`, wait for completion and close. |
+| `Changed` | Reopen and add the second note `P26 rollback`. Close. In this synthetic VM only, move the sole UUID-named managed `.bin` from `%LOCALAPPDATA%\app.threattrace.desktop\evidence` to a new folder outside the workspace. Keep it there. The check requires the additional note and missing managed copy. |
+| `Restored` | In Settings choose **Restore full workspace**, select the same archive, confirm **Replace workspace** and wait for completion. Confirm the later note disappeared. Inspect the retained case and run **Verify SHA-256** again. Close. The check requires the restored copy, custody, restore audit action, unchanged archive digest and original logical data. |
+| `Restarted` | Run the checkpoint, launch when prompted, inspect the retained dashboard and close after sampling. Verify the reopened workspace is consistent. |
+| `Uninstalled` | Perform normal removal in the VM with data deletion **unchecked**. Confirm shortcuts and registration were removed. The script checks executable absence, exact retained database SHA-256 and managed bytes. |
+| `Reinstalled` | Install the same package again with automatic launch off. The script checks the reinstalled binary hash and unchanged workspace before launch. |
+| `Reopened` | Launch when prompted. Inspect retained cases, search, detection, evidence and report history. Close after sampling. The script rechecks persistent content and integrity. |
+
+The observer requires a closed, cleanly checkpointed test database under 64 MiB. It checks the fixed synthetic fixture hash, copies SQLite into a private temporary directory and opens only the copy read-only. It validates integrity, foreign keys, contiguous migrations, seven exact source frames and both sets of offsets, high-precision identifiers, two historical alert links and the seven expected IP observations. A digest covers stable events, analysis associations, the case, note and links. The managed file must match the recorded SHA-256. The operator remains responsible for visual behavior, exports, prompts and shortcut removal. Run the database-only `.ttbackup` [recovery procedure](recovery-testing.md) separately to avoid altering this sequence.
+
+### Native DPI and resolution
+
+After `Installed`, use the guest's actual display controls. For **each** of 1366×768, 1920×1080 and 2560×1600 select **each** of 100%, 125%, 150% and 175%. Show the installed app on that monitor and run the following once per combination.
+
+```powershell
+.\Test-InteractiveRelease.ps1 @guest -Stage Display
+```
+
+The observer reads physical monitor pixels, window DPI and client size via Win32. Check text, navigation, scrolling, keyboard focus, table controls, details and confirmation buttons manually. Close the app after the last sample and run `.\Test-InteractiveRelease.ps1 @guest -Stage DisplayMatrix` to require all 12 native observations for the same installed payload. Record unavailable modes explicitly. Debug viewport emulation cannot qualify native scaling.
+
+### Genuine upgrade
+
+Revert to a clean snapshot and repeat `Clean` with a new results directory. Place a trusted, originally released, strictly older package and its manifest in a separate guest directory. Use the same family and architecture. Install it, prepare the same seven-event case, links and verified evidence described under `Populated`, and preserve its own compatible backup. Close the old app and run the first command below with its actual schema. Upgrade in place to the candidate, leave automatic launch off and run the second command. Launch on request and recheck the earlier records.
+
+```powershell
+$prior = @{ PreviousManifest = '.\previous\release-manifest.json'; PreviousSchema = 9 }
+.\Test-InteractiveRelease.ps1 @guest @prior -Stage Prior
+# Perform the in-place installer upgrade in the guest here.
+.\Test-InteractiveRelease.ps1 @guest @prior -Stage Upgraded
+```
+
+The checks require a lower prior version, distinct executable and installer digests, a matching MSI UpgradeCode where applicable, the installed version transition, migration history and preserved logical data. Confirm release provenance independently. A relabelled binary, same-version reinstall or synthetic version bump is ineligible. If a compatible, genuine previous package is unavailable, mark upgrade **NOT RUN**.
 
 ## 4. Interactive timing
 
@@ -65,7 +111,26 @@ The observer starts and stops no processes. It samples the first responsive wind
 
 ## 5. Recorded status
 
-### Rebuilt 0.1.0 packages · 2026-12-28
+### P26 observer and VM availability · 2026-12-28
+
+The final 09:57 Bangkok 0.1.0 build passed the static package check and the second read against `target/qualification-P26.json`. A deliberately incorrect expected NSIS digest was rejected. All three files were unsigned. The MSI contained one matching x64 application, a per-machine install scope and the existing UpgradeCode. The NSIS launcher was x86. See the [verification record](verification.md) for the host digests.
+
+Each installer ran separately in a fresh offline Windows Sandbox x64 guest with WebView2. Both used the noninteractive SYSTEM session. Durations cover staging, guest lifecycle checks and teardown. They do not measure application startup.
+
+| Package and SHA-256 prefix | Install x64 payload | Silent uninstall | LocalAppData sentinel | Reinstall hash | Total seconds |
+| --- | --- | --- | --- | --- | ---: |
+| MSI `2E90897C9078D96C` | Passed | Passed | Preserved | Matched | 282.2 |
+| NSIS `EF9EB4EAC41C8CF5` | Passed | Passed | Preserved | Matched | 38.6 |
+
+The local results are `target/qualification-P26-msi.json` and `target/qualification-P26-nsis.json`. At 10:03:28 Bangkok, `wsb.exe list --raw` returned no remaining guests. A retained sentinel alone gives no assurance that a populated workspace survives uninstall.
+
+The new observer's three isolated tests passed against migrations 001–009. They cover the rollback marker, relocated evidence, a changed alert, lost observations, frame corruption, missing migration history, same-size evidence tampering, invalid managed paths and a pending WAL. A separate temporary probe used the actual debug Rust core to import the binary fixture twice, create a linked investigation, verify evidence, save a full archive, add the marker and move the synthetic managed copy outside the workspace. The observer found the copy absent. Full restore and a second verification reproduced the initial logical digest and evidence SHA-256. This was a local core integration check in a disposable directory.
+
+PowerShell parsed the scripts, compiled the Win32 monitor observer and rejected an unconfirmed guest and the primary host before reading any workspace. The release input check passed on Windows, including with an empty Cargo home. Both platform configurations were inspected. Hosted CI execution requires a separate run.
+
+The isolated MSI guest returned Windows error `0x80070520` for an `ExistingLogin` probe. No interactive standard-user Windows VM or genuine lower-version release was available. The installed-app checks for first launch, schema migration, EVTX, analysis, investigation, evidence, full workspace recovery, restart, actual workspace preservation, genuine upgrade and the 12 native display combinations per installer are **NOT RUN**. The checkout's version history and both existing installer families identify only 0.1.0. No installer or uninstaller was run on the primary host.
+
+### Historical 08:52 build · 2026-12-28
 
 The 08:52 Bangkok build passed the static checks and expected-digest comparison. The [verification record](verification.md) contains the host artifact hashes. Windows Sandbox CLI 0.8.114.0 created two separate offline guests. Both passed x64 and WebView2 preflight and the following checks.
 

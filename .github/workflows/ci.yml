@@ -7,10 +7,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-24.04]
+        os: [windows-2025, ubuntu-24.04]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -18,6 +20,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+      - name: Verify release identities and both platforms' locked native dependencies
+        run: node scripts/verify-release-inputs.mjs
+      - run: npm --version
       - name: Linux desktop dependencies
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev patchelf
@@ -30,6 +35,18 @@ jobs:
       - name: Rust unit and integration tests including migrations, EVTX and detection
         run: cargo test --workspace --locked
       - run: node scripts/verify-ipc.mjs
+      - name: Check the release observer on isolated synthetic databases
+        run: node --test scripts/test-release-observer.mjs
+      - name: Require the interactive release observer to reject an unconfirmed guest
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          try {
+            .\scripts\Test-InteractiveRelease.ps1 -Package msi -Stage Clean -Manifest unused -Results unused -DisposableGuest:$false
+            throw 'Guest safety check unexpectedly passed.'
+          } catch {
+            if ($_.Exception.Message -notlike 'Requires a disconnected disposable x64 VM*') { throw }
+          }
       - run: npm run format:check
       - run: npm run lint
       - run: npm test
@@ -43,4 +60,8 @@ jobs:
       - name: Check Windows package metadata and hashes without installation
         if: runner.os == 'Windows'
         shell: powershell
-        run: .\scripts\Test-WindowsPackages.ps1
+        run: |
+          .\scripts\Test-WindowsPackages.ps1 | Set-Content -LiteralPath target\release-manifest.json -Encoding UTF8
+          .\scripts\Test-WindowsPackages.ps1 -ExpectedManifest target\release-manifest.json
+      - name: Reject dependency lockfile changes during verification
+        run: git diff --exit-code HEAD -- Cargo.lock package-lock.json

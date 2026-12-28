@@ -1,8 +1,38 @@
 # ThreatTrace development status
 
-Updated 2026-12-28 on Windows. This is the current handoff. Work started from clean `master` at `11efe86`, tracking `origin/master`. There was no project AGENTS.md. The earlier P0–P11 reports below describe their own builds.
+Updated 2026-12-28 on Windows. The P23–P27 pass started from clean `master` at `106871cd094d329c9b4bcb608cd64efd7fc7a8aa`. Older observations are retained below under their own baselines.
 
 ## Current handoff
+
+ThreatTrace started this pass with schema 9, 12 desktop pages, 66 scoped commands, 95 standard Rust tests and 36 frontend tests. The existing binary EVTX importer, SQLite writer, local analysis, desktop routes, managed evidence, maintenance worker and database-only backups were reused. The current tree has **schema 9, 12 pages, 69 commands, 109 passing standard Rust tests and 40 passing frontend tests**. Release qualification remains partial.
+
+The [desktop walkthrough](../README.md#visual-walkthrough) shows the refreshed typography, grouped navigation, custom app mark, dashboard, event rows and inspection panels. The [UI verification](verification.md#desktop-readability-and-screenshots) used the Windows debug app and synthetic fixtures. No command, permission or migration changed in the UI pass. The P26 release artifacts below predate the visual changes.
+
+| Phase | Implementation and verification | Open limits |
+| --- | --- | --- |
+| P23 | Settings now creates and restores a versioned, unencrypted `.ttworkspace` containing a sealed database and all referenced managed evidence. Single-use native grants are bound to the format. The original `.ttbackup` workflow also works after relocating copies. See [scope, crash recovery and tests](recovery-testing.md#full-workspace-backup). | Retain original logs separately. Protect independent digests. Old generations and unpublished directories from a hard exit can occupy disk space. |
+| P24 | The writer groups eligible EVTX inserts inside existing transactions. The [writer experiment](performance-audit.md) isolates secondary indexes and FTS5. The [release measurements](performance.md) compare equivalent full-analysis imports. | Timings depend on machine load. A million records reached 1,541.70 events/s versus 1,160.19 before. Cancellation rose from 28.48 to 46.59 ms and the 10k series showed a higher median page P95. Recheck on an idle machine. |
+| P25 | The parser limits new chunk-arena allocations and repeated values. Frame copies are deferred. [Desktop measurements](desktop-performance.md) include WebView2, repeated recovery, cancellation and route changes. | The renderer still allocates independently before application checks. Native picker handles continued climbing through 64 selections. No matching increase in live threads or GDI objects was observed. |
+| P26 | [Windows qualification](release-checklist.md) separates package checks, isolated automated installer tests and standard-user interactive acceptance. | Interactive clean launch, genuine lower-version upgrade, installed app workflows and native scaling remain release gates. |
+| P27 | Locked Rust checks, npm clean installation, frontend checks and local Windows verification are recorded in [verification](verification.md). CI checks release inputs and both target lockfile entries, then exercises the release observer on synthetic data. | Hosted Windows and Linux runs have not been observed here. |
+
+### Observed results
+
+- Both snapshot formats passed 100,000-event recovery. The final full workspace test restored 1,000,000 events and one managed EVTX, verified the selected archive SHA-256 and reopened the database. Backup took 95.55 s and restore took 104.66 s. This workload has 999,993 generated rows in addition to seven events imported with analysis.
+- Mixed EVTX throughput rose from 1,260.74 to 2,129.45 events/s at 10k (median of three alternating pairs), 1,312.24 to 1,482.27 at 100k and 1,160.19 to 1,541.70 at one million. The two larger workloads each have one pair. The logical digests matched at every size. See [raw measurements](benchmark-p24-windows.json) and the [tradeoffs](performance.md).
+- Four full recovery cycles on the final debug build had a maximum sampled process-tree working set of 746.5 MB and 416.6 MB private memory. After 32 seconds idle, 336.5 MB private remained, including 304.3 MB in WebView2. An isolated native picker reproduced increasing handle counts with both a new waiter per selection and a reused thread.
+- The final Windows x64 build produced the unsigned application, MSI and NSIS at version 0.1.0. The [recorded digests](verification.md#p26-windows-artifacts) and metadata were verified locally. Two separate disconnected Windows Sandbox guests passed noninteractive SYSTEM installation, uninstall, LocalAppData sentinel retention and reinstall with the same x64 payload. The standard account had no logon session (0x80070520). No software was installed or removed on the host.
+
+### Implementation map
+
+- `src-tauri/crates/threattrace-core/src/db/maintenance{.rs,/workspace.rs}`, `cases/{evidence,mod}.rs` and `jobs.rs` handle archive validation, file generations, cancellation and progress. `tests/recovery.rs`, `tests/recovery/{termination,workspace_cancel}.rs` and core unit tests cover success and failure. The only additional direct runtime dependency is `fs2` 0.4.3 for available disk space. There is no migration or new frontend dependency.
+- `src-tauri/src/{lib,maintenance,services}.rs`, `build.rs`, the main capability and three generated permission files add `backup_workspace`, `select_workspace_backup` and `restore_workspace`. The frontend uses `src/features/settings/database-backups{,.test}.tsx`, `hooks/use-database-job.ts`, `services/ipc.ts` and `types/contracts.ts`. AI, remote services, telemetry and shell access stay disabled.
+- `db.rs`, `db/evtx_writer.rs`, `security/engine.rs`, `profile.rs`, `examples/evtx_benchmark*` and `tests/evtx_writer.rs` cover writer timing and correctness. `import/{evtx,xml}.rs` contains the parser limits and tests.
+- `scripts/desktop-{profile,smoke}.mjs`, `scripts/Measure-ReleaseSession.ps1`, `scripts/Test-InteractiveRelease.ps1`, `scripts/verify-release-*.mjs`, `scripts/test-release-observer.mjs` and `.github/workflows/ci.yml` cover desktop measurement, qualification and CI.
+
+## Historical P12–P22 handoff
+
+The following results were collected on the previous working tree based on `11efe86`.
 
 The starting workspace had schema 8, 66 scoped application commands, 12 desktop pages, 80 passing Rust tests and 33 passing frontend tests. Native binary EVTX, local analysis, case and evidence workflows, offline ATT&CK, feeds, reports and the database-only backup workflow were already integrated. Existing routing, SQLite/WAL/FTS5, native grants, and the Rust core were retained. AI and remote providers remain disabled. No new runtime dependencies, IPC commands, permission grants or frontend packages were added.
 
@@ -180,4 +210,4 @@ The final release executable has SHA-256 `57BD19BA24C7FE877A264B6235969F6E6908EC
 
 ## Exact next task
 
-Run the [interactive x64 installer checklist](release-checklist.md) under a standard local user on two clean, offline VM snapshots with WebView2. Start with MSI, then repeat with NSIS. Verify first launch, migration 9, EVTX search, analysis, custody, reports, database restore and restart. Record cold and warm startup, native scaling and idle memory. Exercise an actual lower-version upgrade and retained-workspace uninstall and reinstall. Keep signing and publication disabled. The next performance experiment is to isolate the cost of event inserts, secondary indexes and FTS5 maintenance on a quiet machine using the same full-analysis workloads.
+Start the [interactive MSI checklist](release-checklist.md) at the clean stage in a disconnected disposable Windows x64 VM with a standard local user, WebView2 and the verified package manifest. Exercise the installed app through the populated and full-restore stages. Record cold and warm startup, idle memory, native DPI, retained data and reinstall. Repeat on a separate clean snapshot for NSIS. A genuine lower-version package is needed for the upgrade gate. Keep signing and publication disabled.

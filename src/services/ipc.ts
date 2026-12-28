@@ -186,6 +186,11 @@ export const api = {
   sources: () => command<SourceCount[]>("list_sources"),
   databaseStatus: () => command<DatabaseStatus>("get_database_status"),
   databaseJob: () => command<DatabaseJob | null>("get_database_job"),
+  backupWorkspace: () => command<DatabaseJob | null>("backup_workspace"),
+  selectWorkspaceBackup: () =>
+    command<FileSelection | null>("select_workspace_backup"),
+  restoreWorkspace: (selectionId: string, confirmed: boolean) =>
+    command<DatabaseJob>("restore_workspace", { selectionId, confirmed }),
   backupDatabase: () => command<DatabaseJob | null>("backup_database"),
   selectDatabaseBackup: () =>
     command<FileSelection | null>("select_database_backup"),

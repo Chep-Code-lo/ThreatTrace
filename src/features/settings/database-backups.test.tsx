@@ -11,6 +11,9 @@ const api = vi.hoisted(() => ({
   selectDatabaseBackup: vi.fn(),
   restoreDatabase: vi.fn(),
   backupDatabase: vi.fn(),
+  backupWorkspace: vi.fn(),
+  selectWorkspaceBackup: vi.fn(),
+  restoreWorkspace: vi.fn(),
   cancelDatabaseJob: vi.fn(),
 }));
 vi.mock("../../services/ipc", async (importOriginal) => ({
@@ -92,6 +95,69 @@ describe("database maintenance", () => {
     await waitFor(() =>
       expect(client.getQueryData(["event", 3])).toBeUndefined(),
     );
+  });
+
+  it("requires a separate grant and confirmation for a full workspace restore", async () => {
+    api.selectWorkspaceBackup.mockResolvedValue({
+      id: "whole",
+      name: "case.ttworkspace",
+      size: 4096,
+    });
+    api.restoreWorkspace.mockResolvedValue({
+      ...job,
+      kind: "workspace_restore",
+    });
+    const { user, client } = setup();
+    const button = screen.getByRole("button", {
+      name: "Restore full workspace",
+    });
+    await waitFor(() => expect(button).toBeEnabled());
+    await user.click(button);
+    expect(await screen.findByRole("dialog")).toHaveTextContent(
+      "Earlier managed files are retained",
+    );
+    expect(api.restoreWorkspace).not.toHaveBeenCalled();
+    api.databaseJob.mockResolvedValue({
+      ...job,
+      kind: "workspace_restore",
+      status: "completed",
+    });
+    await user.click(screen.getByRole("button", { name: "Replace workspace" }));
+    expect(api.restoreWorkspace).toHaveBeenCalledWith("whole", true);
+    expect(api.restoreDatabase).not.toHaveBeenCalled();
+    expect(
+      await screen.findByText(
+        /Workspace restored and managed evidence verified/,
+        {},
+        { timeout: 3000 },
+      ),
+    ).toBeVisible();
+    await waitFor(() =>
+      expect(client.getQueryData(["event", 3])).toBeUndefined(),
+    );
+  });
+
+  it("keeps a failed workspace backup visible and never reports it as saved", async () => {
+    api.backupWorkspace.mockResolvedValue({
+      ...job,
+      kind: "workspace_backup",
+      status: "failed",
+      error: "Managed evidence is missing",
+    });
+    const { user } = setup();
+    const button = screen.getByRole("button", {
+      name: "Full workspace backup",
+    });
+    await waitFor(() => expect(button).toBeEnabled());
+    expect(screen.getByText(/This backup is unencrypted/)).toBeVisible();
+    await user.click(button);
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Managed evidence is missing",
+    );
+    expect(api.backupDatabase).not.toHaveBeenCalled();
+    expect(
+      screen.queryByText("Full workspace backup saved."),
+    ).not.toBeInTheDocument();
   });
 
   it("allows cancellation during a backup and never reports success on cancellation", async () => {

@@ -8,15 +8,21 @@
 }
 .detection-overview {
   padding: 18px 22px;
-  gap: 22px;
+  gap: 16px 20px;
+  align-items: stretch;
 }
 .detection-overview > div {
-  flex: 1;
-  min-width: 95px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  flex: 1 1 7rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 .detection-overview strong {
-  display: block;
-  font-size: 22px;
+  font-size: 1.5rem;
+  font-weight: 600;
+  line-height: 1.25;
   margin-top: 6px;
   font-variant-numeric: tabular-nums;
 }
@@ -33,19 +39,29 @@
 }
 .detection-form {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 16px;
   overflow-wrap: anywhere;
 }
+.detection-form > h3,
+.detection-form > strong {
+  font-size: 1.0625rem;
+  font-weight: 600;
+  line-height: 1.4;
+}
 .detection-form label {
   display: grid;
-  gap: 8px;
+  min-width: 0;
+  gap: 6px;
+  font-size: 0.875rem;
 }
 .detection-form textarea {
   resize: vertical;
-  min-height: 80px;
-  color: #dce9f6;
-  background: #0b1320;
-  border: 1px solid #31465e;
+  min-width: 0;
+  min-height: 96px;
+  color: var(--color-foreground);
+  background: var(--color-background);
+  border: 1px solid var(--color-border);
   border-radius: 7px;
   padding: 12px;
   font: inherit;
@@ -53,21 +69,26 @@
 }
 .detection-form .rule-editor {
   font-family: Consolas, monospace;
-  font-size: 12px;
+  font-size: 0.875rem;
 }
 .detection-form details {
-  border-top: 1px solid #293950;
+  border-top: 1px solid var(--color-border);
   padding-top: 12px;
 }
 .detection-form summary {
   cursor: pointer;
-  color: #b9cce2;
+  color: var(--color-foreground);
+  font-weight: 500;
 }
-.detection-form details[open] summary {
+.detection-form summary::marker {
+  color: var(--color-muted);
+}
+.detection-form details[open] summary,
+details.detection-form[open] > summary {
   margin-bottom: 10px;
 }
 .detection-link {
-  color: #66cdf9;
+  color: var(--color-primary);
   text-decoration: underline;
   text-underline-offset: 3px;
 }
@@ -79,5 +100,5 @@
   max-height: 300px;
 }
 .detection-scan progress {
-  accent-color: #52b9e8;
+  accent-color: var(--color-primary);
 }

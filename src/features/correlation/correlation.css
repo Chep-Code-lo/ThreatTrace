@@ -6,7 +6,7 @@
 .correlation-scope {
   display: grid;
   gap: 16px;
-  grid-template-columns: minmax(210px, 1fr) 160px 155px;
+  grid-template-columns: minmax(0, 1fr) 11rem 10rem;
 }
 .correlation-scope label {
   display: grid;
@@ -20,14 +20,17 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  font-size: 13px;
+  font-size: 0.875rem;
+  min-height: 32px;
+  cursor: pointer;
 }
 .correlation-check input,
 .detection-scan .correlation-check input {
-  width: 15px;
-  height: 15px;
+  width: 16px;
+  height: 16px;
+  flex: none;
   min-width: 0;
-  accent-color: #51bcfc;
+  accent-color: var(--color-primary);
 }
 .correlation-results {
   padding: 15px 20px;
@@ -38,9 +41,12 @@
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-  border-top: 1px solid #293950;
+  border-top: 1px solid var(--color-border);
   padding-top: 12px;
   line-height: 1.7;
+}
+.correlation-group > .button {
+  flex-shrink: 0;
 }
 .correlation-limit {
   color: #f1c878;

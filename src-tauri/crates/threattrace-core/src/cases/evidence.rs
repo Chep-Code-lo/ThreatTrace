@@ -103,6 +103,66 @@ fn hash_file(
     }
     Ok((format!("{:x}", digest.finalize()), bytes))
 }
+/// Existing acquisitions use a flat UUID name. A full restore references a new
+/// immutable generation so replacing SQLite is the sole visibility boundary.
+pub(crate) fn validate_managed_name(id: &str, filename: &str) -> Result<()> {
+    let invalid = || CoreError::Validation("Invalid managed evidence path".into());
+    let uuid = uuid::Uuid::parse_str(id).map_err(|_| invalid())?;
+    if uuid.to_string() != id {
+        return Err(invalid());
+    }
+    let leaf = if let Some((generation, leaf)) = filename.split_once('/') {
+        let suffix = generation.strip_prefix("ws-").ok_or_else(invalid)?;
+        if suffix.len() != 24 || !suffix.bytes().all(|b| b.is_ascii_alphanumeric()) {
+            return Err(invalid());
+        }
+        leaf
+    } else {
+        filename
+    };
+    if leaf != format!("{id}.bin") {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+fn is_link(m: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if m.file_attributes() & 0x400 != 0 {
+            return true;
+        }
+    }
+    m.file_type().is_symlink()
+}
+
+pub(crate) fn check_evidence_directory(root: &Path) -> Result<()> {
+    let m = std::fs::symlink_metadata(root)?;
+    if !m.is_dir() || is_link(&m) {
+        return Err(CoreError::Validation(
+            "Evidence storage must be a regular directory.".into(),
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn evidence_path(root: &Path, id: &str, filename: &str) -> Result<PathBuf> {
+    validate_managed_name(id, filename)?;
+    check_evidence_directory(root)?;
+    if let Some((generation, _)) = filename.split_once('/') {
+        check_evidence_directory(&root.join(generation))?;
+    }
+    let path = root.join(filename);
+    let metadata = std::fs::symlink_metadata(&path)?;
+    if !metadata.is_file() || is_link(&metadata) {
+        return Err(CoreError::Validation(
+            "Managed evidence is missing or is not a regular file".into(),
+        ));
+    }
+    Ok(path)
+}
+
 impl EvidenceService {
     pub fn new(db: Database, root: PathBuf) -> Self {
         Self {
@@ -165,14 +225,7 @@ impl EvidenceService {
             ));
         }
         std::fs::create_dir_all(&self.root)?;
-        if std::fs::symlink_metadata(&self.root)?
-            .file_type()
-            .is_symlink()
-        {
-            return Err(CoreError::Validation(
-                "Evidence storage cannot be a symbolic link".into(),
-            ));
-        }
+        check_evidence_directory(&self.root)?;
         let root = self.root.canonicalize()?;
         let id = uuid::Uuid::new_v4().to_string();
         let managed = format!("{id}.bin");
@@ -261,28 +314,7 @@ impl EvidenceService {
             [id],
             |r| r.get(0),
         )?;
-        if filename != format!("{id}.bin") {
-            return Err(CoreError::Validation(
-                "Invalid managed evidence path".into(),
-            ));
-        }
-        if std::fs::symlink_metadata(&self.root)?
-            .file_type()
-            .is_symlink()
-        {
-            return Err(CoreError::Validation(
-                "Managed evidence storage cannot be a symbolic link.".into(),
-            ));
-        }
-        let root = self.root.canonicalize()?;
-        let path = root.join(filename);
-        let metadata = std::fs::symlink_metadata(&path)?;
-        if metadata.file_type().is_symlink() || !metadata.is_file() {
-            return Err(CoreError::Validation(
-                "Managed evidence is missing or is not a regular file".into(),
-            ));
-        }
-        Ok(path)
+        evidence_path(&self.root, id, &filename)
     }
     pub(super) fn verify_with(
         &self,

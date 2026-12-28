@@ -99,7 +99,7 @@ export default function EventsPage() {
       setExportMessage(
         result.cancelled
           ? "Export cancelled."
-          : `Exported ${formatNumber(result.exported)} matching events.`,
+          : `Exported ${formatNumber(result.exported)} matching ${result.exported === 1 ? "event" : "events"}.`,
       ),
   });
   const cancelExport = useMutation({ mutationFn: api.cancelExport });
@@ -108,7 +108,7 @@ export default function EventsPage() {
       {
         accessorKey: "id",
         header: "ID",
-        size: 70,
+        size: 94,
         cell: (info) => (
           <span className="mono muted">#{String(info.getValue())}</span>
         ),
@@ -132,8 +132,15 @@ export default function EventsPage() {
       {
         accessorKey: "host",
         header: "Host",
-        size: 130,
-        cell: (info) => <span>{info.row.original.host ?? "—"}</span>,
+        size: 176,
+        cell: (info) => (
+          <span
+            className="truncate"
+            title={info.row.original.host ?? undefined}
+          >
+            {info.row.original.host ?? "—"}
+          </span>
+        ),
       },
       {
         accessorKey: "source",
@@ -148,7 +155,7 @@ export default function EventsPage() {
       {
         accessorKey: "message",
         header: "Message",
-        size: 420,
+        size: 339,
         cell: (info) => (
           <span className="truncate" title={info.row.original.message}>
             {info.row.original.message ||
@@ -278,7 +285,7 @@ export default function EventsPage() {
                 {events.data ? formatNumber(events.data.total) : "…"}
               </span>
             </h2>
-            <p>Bounded pages · select a row to inspect source records</p>
+            <p>Select a row to inspect the original record and its source.</p>
           </div>
           <Button
             size="sm"
@@ -318,7 +325,7 @@ export default function EventsPage() {
         <div className="table-footer">
           <span>
             {events.data
-              ? `${events.data.items.length} records on page ${cursors.length + 1}`
+              ? `${events.data.items.length} ${events.data.items.length === 1 ? "record" : "records"} on page ${cursors.length + 1}`
               : "Querying local records"}
           </span>
           <div>

@@ -75,6 +75,8 @@ export function DataTable<T>({
             return (
               <tr
                 key={row.id}
+                ref={virtualizer.measureElement}
+                data-index={virtualRow.index}
                 className={onSelect ? "selectable-row" : ""}
                 tabIndex={onSelect ? 0 : undefined}
                 onClick={() => onSelect?.(row.original)}

@@ -6,16 +6,38 @@ $threattraceIconDirectory = Join-Path $PSScriptRoot '..\src-tauri\icons'
 $threattraceBitmap = [Drawing.Bitmap]::new(256, 256)
 $threattraceGraphics = [Drawing.Graphics]::FromImage($threattraceBitmap)
 $threattraceGraphics.SmoothingMode = [Drawing.Drawing2D.SmoothingMode]::AntiAlias
-$threattraceGraphics.Clear([Drawing.ColorTranslator]::FromHtml('#0B1120'))
-$threattracePen = [Drawing.Pen]::new([Drawing.ColorTranslator]::FromHtml('#38BDF8'), 12)
-$threattracePen.LineJoin = [Drawing.Drawing2D.LineJoin]::Round
-$threattraceShield = [Drawing.PointF[]]@([Drawing.PointF]::new(128,32),[Drawing.PointF]::new(206,65),[Drawing.PointF]::new(193,158),[Drawing.PointF]::new(128,220),[Drawing.PointF]::new(63,158),[Drawing.PointF]::new(50,65))
-$threattraceGraphics.DrawPolygon($threattracePen, $threattraceShield)
-$threattraceTrace = [Drawing.PointF[]]@([Drawing.PointF]::new(80,128),[Drawing.PointF]::new(104,128),[Drawing.PointF]::new(120,88),[Drawing.PointF]::new(140,166),[Drawing.PointF]::new(158,128),[Drawing.PointF]::new(176,128))
-$threattraceGraphics.DrawLines($threattracePen, $threattraceTrace)
-$threattracePngPath = Join-Path $threattraceIconDirectory 'icon.png'
-$threattraceBitmap.Save($threattracePngPath, [Drawing.Imaging.ImageFormat]::Png)
-$threattraceGraphics.Dispose(); $threattracePen.Dispose(); $threattraceBitmap.Dispose()
+# Keep the two desktop assets in sync with the original SVG artwork.
+[xml]$mark = Get-Content -Raw -LiteralPath (Join-Path $threattraceIconDirectory 'icon.svg')
+$scale = 256.0 / [int]$mark.svg.rect.width
+$threattraceGraphics.ScaleTransform($scale, $scale)
+$tile = [Drawing.Drawing2D.GraphicsPath]::new()
+$brush = [Drawing.SolidBrush]::new([Drawing.ColorTranslator]::FromHtml($mark.svg.rect.fill))
+try {
+    $size = [int]$mark.svg.rect.width
+    $diameter = [int]$mark.svg.rect.rx * 2
+    $offset = $size - $diameter
+    $tile.AddArc(0,0,$diameter,$diameter,180,90)
+    $tile.AddArc($offset,0,$diameter,$diameter,270,90)
+    $tile.AddArc($offset,$offset,$diameter,$diameter,0,90)
+    $tile.AddArc(0,$offset,$diameter,$diameter,90,90)
+    $tile.CloseFigure()
+    $threattraceGraphics.FillPath($brush, $tile)
+    foreach ($polygon in $mark.svg.polygon) {
+        $points = foreach ($pair in ($polygon.points -split ' ')) {
+            $x, $y = $pair -split ','
+            [Drawing.PointF]::new([int]$x, [int]$y)
+        }
+        $brush.Color = [Drawing.ColorTranslator]::FromHtml($polygon.fill)
+        $threattraceGraphics.FillPolygon($brush, [Drawing.PointF[]]$points)
+    }
+    $threattracePngPath = Join-Path $threattraceIconDirectory 'icon.png'
+    $threattraceBitmap.Save($threattracePngPath, [Drawing.Imaging.ImageFormat]::Png)
+} finally {
+    $brush.Dispose()
+    $tile.Dispose()
+    $threattraceGraphics.Dispose()
+    $threattraceBitmap.Dispose()
+}
 $threattracePng = [IO.File]::ReadAllBytes($threattracePngPath)
 $threattraceStream = [IO.File]::Create((Join-Path $threattraceIconDirectory 'icon.ico'))
 $threattraceWriter = [IO.BinaryWriter]::new($threattraceStream)

@@ -28,7 +28,10 @@ export function useDatabaseJobMonitor() {
   useEffect(() => {
     if (!job || isDatabaseBusy(job) || handled.current === job.id) return;
     handled.current = job.id;
-    if (job.kind === "restore" && job.status === "completed") {
+    if (
+      (job.kind === "restore" || job.kind === "workspace_restore") &&
+      job.status === "completed"
+    ) {
       void client.resetQueries({
         predicate: (q) => q.queryKey[0] !== databaseJobKey[0],
       });

@@ -2,15 +2,7 @@ import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { pageGcTime } from "../../app/query-client";
 import { useNavigate } from "react-router-dom";
-import {
-  ArrowRight,
-  Database,
-  FileInput,
-  Layers,
-  Monitor,
-  RefreshCw,
-  ShieldAlert,
-} from "lucide-react";
+import { ArrowRight, FileUp, RefreshCw } from "lucide-react";
 import { api } from "../../services/ipc";
 import {
   defaultDashboardFilter,
@@ -53,7 +45,7 @@ export default function DashboardPage() {
     <div className="page">
       <PageHeader
         title="Security overview"
-        description="A clear view of the events imported into your local workspace."
+        description="Review event volume, severity and activity across your log sources."
         actions={
           <>
             <Button
@@ -67,7 +59,7 @@ export default function DashboardPage() {
               Refresh
             </Button>
             <Button variant="primary" onClick={() => navigate("/imports")}>
-              <FileInput size={16} />
+              <FileUp size={17} />
               Import logs
             </Button>
           </>
@@ -91,7 +83,7 @@ export default function DashboardPage() {
             {data.totalImports === 0 && data.totalEvents === 0 && (
               <div className="onboarding">
                 <div className="onboarding-icon">
-                  <Database size={28} />
+                  <FileUp size={25} />
                 </div>
                 <div>
                   <h2>Start with your first log file</h2>
@@ -111,44 +103,35 @@ export default function DashboardPage() {
               <MetricCard
                 label="Total events"
                 value={data.totalEvents}
-                note="Within selected scope"
-                icon={<Layers size={18} />}
                 onClick={() => explore()}
               />
               <MetricCard
                 label="Critical events"
+                tone="critical"
                 value={
                   data.severityCounts.find(
                     (item) => item.severity === "critical",
                   )?.count ?? 0
                 }
-                note="Imported severity"
-                icon={<ShieldAlert size={18} className="text-danger" />}
                 onClick={() => explore("critical")}
               />
               <MetricCard
                 label="High severity events"
+                tone="high"
                 value={
                   data.severityCounts.find((item) => item.severity === "high")
                     ?.count ?? 0
                 }
-                note="Imported severity"
-                icon={<ShieldAlert size={18} className="text-warning" />}
                 onClick={() => explore("high")}
               />
               <MetricCard
                 label="Unique hosts"
                 value={data.uniqueHosts}
-                note="From source records"
-                icon={<Monitor size={18} />}
                 onClick={() => explore()}
               />
             </div>
             <div className="dashboard-charts">
-              <ActivityPanel
-                timeline={data.timeline}
-                total={data.totalEvents}
-              />
+              <ActivityPanel timeline={data.timeline} />
               <SeverityPanel
                 counts={data.severityCounts}
                 total={data.totalEvents}

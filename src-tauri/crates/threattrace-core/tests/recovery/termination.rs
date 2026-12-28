@@ -87,8 +87,26 @@ async fn interrupted_copy(db: &Database, kind: &str) -> Result<()> {
         "INSERT INTO settings VALUES('padding',json_quote(hex(zeroblob(2097152))))",
         [],
     )?;
-    let restore = kind == "restore";
-    if restore {
+    let full = kind == "workspace_restore";
+    let restore = kind == "restore" || full;
+    if full {
+        let root = std::env::current_dir()?.join("evidence");
+        let acquisition = EvidenceService::new(db.clone(), root);
+        let job = acquisition
+            .start(
+                fixture("sample-events.evtx"),
+                "sample-events.evtx".into(),
+                EvidenceInput {
+                    source: "test".into(),
+                    actor: "test".into(),
+                    description: String::new(),
+                    investigation_id: None,
+                },
+            )
+            .await?;
+        done(db, job).await?;
+        maintenance(db, &archive.with_extension("ttworkspace"), false).await?;
+    } else if restore {
         maintenance(db, &archive, false).await?;
     }
     Connection::open(LIVE)?.execute("INSERT INTO settings VALUES('sentinel','true')", [])?;
@@ -96,7 +114,9 @@ async fn interrupted_copy(db: &Database, kind: &str) -> Result<()> {
     let source = db.clone();
     let job = service
         .start(kind, kind.into(), 0, move |ctx| {
-            if restore {
+            if full {
+                source.restore_workspace(&archive.with_extension("ttworkspace"), &ctx)?;
+            } else if restore {
                 source.restore_from(&archive, &ctx)?;
             } else {
                 source.backup_to(&archive, &ctx)?;
@@ -111,7 +131,8 @@ async fn interrupted_copy(db: &Database, kind: &str) -> Result<()> {
         assert!(started.elapsed() < Duration::from_secs(60));
         let state = service.status(&job.id)?;
         assert!(state.finished_at.is_none(), "{state:?}");
-        if state.processed > 0 && state.processed < state.total {
+        let publish_start = if full { 80 } else { 0 };
+        if state.processed > publish_start && state.processed < state.total {
             std::process::exit(INTERRUPTED);
         }
         std::thread::yield_now();
@@ -154,6 +175,18 @@ async fn check_restart(dir: &Path, kind: &str) -> Result<()> {
         } else {
             assert_eq!(dir.join(ARCHIVE).exists(), kind == "restore");
             let conn = Connection::open(&path)?;
+            if kind == "workspace_restore" {
+                let (id, name): (String, String) =
+                    conn.query_row("SELECT id,managed_filename FROM evidence", [], |r| {
+                        Ok((r.get(0)?, r.get(1)?))
+                    })?;
+                assert_eq!(name, format!("{id}.bin"));
+                let service = EvidenceService::new(db.clone(), dir.join("evidence"));
+                assert!(service.verify(&id, "test")?.valid);
+                assert!(!conn
+                    .prepare("SELECT 1 FROM audit_logs WHERE action='workspace_restore'")?
+                    .exists([])?);
+            }
             assert!(conn
                 .prepare("SELECT 1 FROM settings WHERE key='sentinel'")?
                 .exists([])?);
@@ -179,11 +212,17 @@ async fn interrupted_workers_recover_committed_state() -> Result<()> {
         return match mode.as_str() {
             "import" => interrupted_import(&db).await,
             "analysis" => interrupted_analysis(&db).await,
-            "backup" | "restore" => interrupted_copy(&db, &mode).await,
+            "backup" | "restore" | "workspace_restore" => interrupted_copy(&db, &mode).await,
             _ => panic!("unknown test mode"),
         };
     }
-    for kind in ["import", "analysis", "backup", "restore"] {
+    for kind in [
+        "import",
+        "analysis",
+        "backup",
+        "restore",
+        "workspace_restore",
+    ] {
         let dir = tempfile::Builder::new().prefix("tt-restart-").tempdir()?;
         let status = Command::new(std::env::current_exe()?)
             .current_dir(dir.path())

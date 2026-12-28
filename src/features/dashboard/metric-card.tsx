@@ -1,30 +1,24 @@
-import type { ReactNode } from "react";
 import { ArrowUpRight } from "lucide-react";
 import { formatNumber } from "../../lib/utils";
 export function MetricCard({
   label,
   value,
-  note,
-  icon,
+  tone,
   onClick,
 }: {
   label: string;
   value: number;
-  note: string;
-  icon: ReactNode;
+  tone?: "critical" | "high";
   onClick: () => void;
 }) {
   return (
     <button className="metric-card" onClick={onClick}>
-      <div className="metric-top">
-        <span>{label}</span>
-        {icon}
-      </div>
+      <span className="metric-top">
+        {tone && <span className={"metric-dot " + tone} aria-hidden="true" />}
+        {label}
+      </span>
       <strong>{formatNumber(value)}</strong>
-      <div className="metric-bottom">
-        <span>{note}</span>
-        <ArrowUpRight size={15} />
-      </div>
+      <ArrowUpRight size={17} aria-hidden="true" />
     </button>
   );
 }

@@ -39,6 +39,12 @@ struct FileGrant {
     created: Instant,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BackupScope {
+    Database,
+    Workspace,
+}
+
 #[derive(Clone)]
 pub struct DesktopService {
     database: Database,
@@ -50,7 +56,7 @@ pub struct DesktopService {
     pub(crate) correlation: threattrace_core::cases::CorrelationService,
     pub(crate) analysis: threattrace_core::security::AnalysisService,
     grants: Arc<Mutex<HashMap<String, FileGrant>>>,
-    restore_grant: Arc<Mutex<Option<FileGrant>>>,
+    restore_grant: Arc<Mutex<Option<(FileGrant, BackupScope)>>>,
     indicator_grant: Arc<Mutex<Option<(FileGrant, IocBatch)>>>,
     database_jobs: JobService,
     last_database_job: Arc<Mutex<Option<String>>>,
@@ -323,18 +329,20 @@ impl DesktopService {
             .await
     }
 
-    pub fn select_backup(&self, path: PathBuf) -> Result<FileSelection> {
+    pub(crate) fn select_backup(&self, path: PathBuf, scope: BackupScope) -> Result<FileSelection> {
         let grant = self.file_grant(path)?;
         let selection = grant.selection.clone();
         *self
             .restore_grant
             .lock()
-            .map_err(|_| CoreError::Worker("Backup selection unavailable".into()))? = Some(grant);
+            .map_err(|_| CoreError::Worker("Backup selection unavailable".into()))? =
+            Some((grant, scope));
         Ok(selection)
     }
 
-    pub async fn start_restore(
+    pub(crate) async fn start_restore(
         &self,
+        scope: BackupScope,
         selection_id: String,
         confirmed: bool,
     ) -> Result<BackgroundJob> {
@@ -347,7 +355,8 @@ impl DesktopService {
             .restore_grant
             .lock()
             .map_err(|_| CoreError::Worker("Backup selection unavailable".into()))?
-            .take_if(|grant| grant.selection.id == selection_id)
+            .take_if(|(grant, kind)| *kind == scope && grant.selection.id == selection_id)
+            .map(|(grant, _)| grant)
             .ok_or_else(|| {
                 CoreError::Validation("Choose the backup again before restoring.".into())
             })?;
@@ -355,10 +364,14 @@ impl DesktopService {
         let path = self
             .blocking(move |_| Ok(service.validate_grant(grant)?.path))
             .await?;
-        self.start_database_job(path, true).await
+        self.start_database_job(path, scope, true).await
     }
 
-    pub async fn start_backup(&self, path: PathBuf) -> Result<BackgroundJob> {
+    pub(crate) async fn start_backup(
+        &self,
+        path: PathBuf,
+        scope: BackupScope,
+    ) -> Result<BackgroundJob> {
         let service = self.clone();
         let path = self
             .blocking(move |_| {
@@ -371,10 +384,15 @@ impl DesktopService {
                 Ok(path)
             })
             .await?;
-        self.start_database_job(path, false).await
+        self.start_database_job(path, scope, false).await
     }
 
-    async fn start_database_job(&self, path: PathBuf, restore: bool) -> Result<BackgroundJob> {
+    async fn start_database_job(
+        &self,
+        path: PathBuf,
+        scope: BackupScope,
+        restore: bool,
+    ) -> Result<BackgroundJob> {
         if self
             .export_control
             .lock()
@@ -386,14 +404,20 @@ impl DesktopService {
             ));
         }
         let db = self.database.clone();
-        let kind = if restore { "restore" } else { "backup" };
+        let kind = match (scope, restore) {
+            (BackupScope::Database, false) => "backup",
+            (BackupScope::Database, true) => "restore",
+            (BackupScope::Workspace, false) => "workspace_backup",
+            (BackupScope::Workspace, true) => "workspace_restore",
+        };
         let job = self
             .database_jobs
             .start(kind, format!("Database {kind}"), 0, move |context| {
-                if restore {
-                    db.restore_from(&path, &context)?;
-                } else {
-                    db.backup_to(&path, &context)?;
+                match (scope, restore) {
+                    (BackupScope::Database, false) => db.backup_to(&path, &context)?,
+                    (BackupScope::Database, true) => db.restore_from(&path, &context)?,
+                    (BackupScope::Workspace, false) => db.backup_workspace(&path, &context)?,
+                    (BackupScope::Workspace, true) => db.restore_workspace(&path, &context)?,
                 }
                 Ok(String::new())
             })
@@ -590,32 +614,67 @@ mod tests {
             .expect("Database job timed out")
         }
         assert!(service
-            .start_backup(data.join("blocked.ttbackup"))
+            .start_backup(data.join("blocked.ttbackup"), BackupScope::Database)
             .await
             .is_err());
         let path = temporary.path().join("saved.ttbackup");
-        service.start_backup(path.clone()).await?;
+        service
+            .start_backup(path.clone(), BackupScope::Database)
+            .await?;
         finish(&service).await?;
-        assert!(service.start_backup(path.clone()).await.is_err());
-        let log = service.register_files(vec![path.clone()])?;
         assert!(service
-            .start_restore(log[0].id.clone(), true)
+            .start_backup(path.clone(), BackupScope::Database)
             .await
             .is_err());
-        let selected = service.select_backup(path.clone())?;
+        let log = service.register_files(vec![path.clone()])?;
+        assert!(service
+            .start_restore(BackupScope::Database, log[0].id.clone(), true)
+            .await
+            .is_err());
+        let selected = service.select_backup(path.clone(), BackupScope::Database)?;
         assert!(service.resolve_selection(&selected.id).is_err());
         assert!(service
-            .start_restore(selected.id.clone(), false)
+            .start_restore(BackupScope::Database, selected.id.clone(), false)
             .await
             .is_err());
         database.save_settings("later change", &Default::default())?;
-        service.start_restore(selected.id.clone(), true).await?;
+        service
+            .start_restore(BackupScope::Database, selected.id.clone(), true)
+            .await?;
         finish(&service).await?;
         assert_eq!(database.settings()?.analyst, "");
-        assert!(service.start_restore(selected.id, true).await.is_err());
-        let changed = service.select_backup(path.clone())?;
+        assert!(service
+            .start_restore(BackupScope::Database, selected.id, true)
+            .await
+            .is_err());
+        let changed = service.select_backup(path.clone(), BackupScope::Database)?;
         std::fs::write(path, "changed")?;
-        assert!(service.start_restore(changed.id, true).await.is_err());
+        assert!(service
+            .start_restore(BackupScope::Database, changed.id, true)
+            .await
+            .is_err());
+        let path = temporary.path().join("all.ttworkspace");
+        service
+            .start_backup(path.clone(), BackupScope::Workspace)
+            .await?;
+        finish(&service).await?;
+        let grant = service.select_backup(path, BackupScope::Workspace)?;
+        assert!(service
+            .start_restore(BackupScope::Database, grant.id.clone(), true)
+            .await
+            .is_err());
+        assert!(service
+            .start_restore(BackupScope::Workspace, grant.id.clone(), false)
+            .await
+            .is_err());
+        service
+            .start_restore(BackupScope::Workspace, grant.id.clone(), true)
+            .await?;
+        finish(&service).await?;
+        assert!(service
+            .start_restore(BackupScope::Workspace, grant.id, true)
+            .await
+            .is_err());
         Ok(())
     }
     #[tokio::test]

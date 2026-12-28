@@ -3,7 +3,8 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)] [ValidatePattern('^\d+\.\d+\.\d+$')] [string] $Version,
-    [ValidateRange(10,300)] [int] $IdleSeconds = 30
+    [ValidateRange(10,300)] [int] $IdleSeconds = 30,
+    [string] $ExpectedPath
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -46,6 +47,7 @@ do {
 } until ($found.Count -eq 1 -and $found[0].MainWindowHandle -ne 0 -and $found[0].Responding)
 $app = $found[0]
 $windowMs = [Math]::Round(([DateTime]::UtcNow - $app.StartTime.ToUniversalTime()).TotalMilliseconds)
+if ($ExpectedPath -and $app.Path -ne $ExpectedPath) { throw 'The observed process is not the expected installed executable.' }
 if ($app.MainModule.FileVersionInfo.ProductName -cne 'ThreatTrace' -or
     $app.MainModule.FileVersionInfo.ProductVersion -cne $Version) { throw 'Unexpected application version.' }
 $hash = (Get-FileHash -LiteralPath $app.Path -Algorithm SHA256).Hash

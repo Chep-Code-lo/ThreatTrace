@@ -12,4 +12,5 @@ Registry metadata was checked before installation on 2026-12-27. Cargo.lock and 
 
 Dependencies are development/build downloads only. Production core operations contain no network client, external API adapter, shell plugin or AI dependencies. An npm audit result describes the registry advisories at test time, not a comprehensive security certification.
 
+- The workspace backup service uses `fs2` 0.4.3 for cross-platform available-space checks before staging and publication. It reuses existing libc and winapi resolutions. Workspace files are uncompressed and use the project's existing SHA-256, JSON and temporary-file dependencies.
 - The import benchmark uses the existing locked `miniz_oxide` 0.8.9 as a development dependency for a [temporary DEFLATE layout experiment](performance-audit.md#storage-and-equivalence). Desktop event storage remains unchanged. Aggregate stage clocks are opt-in through `import-profile`. They require no telemetry or runtime service.

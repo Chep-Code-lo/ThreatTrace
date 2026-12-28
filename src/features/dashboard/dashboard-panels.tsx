@@ -1,7 +1,8 @@
-import { ArrowRight, ArrowUpRight, Database } from "lucide-react";
+import { ArrowRight, ChevronRight } from "lucide-react";
 import {
-  Area,
-  AreaChart,
+  Bar,
+  BarChart,
+  LabelList,
   CartesianGrid,
   Cell,
   Pie,
@@ -21,81 +22,104 @@ import { Button } from "../../components/ui/button";
 import { EmptyState } from "../../components/states";
 import { SeverityBadge } from "../../components/severity-badge";
 const colors: Record<Severity, string> = {
-  critical: "#ef4444",
-  high: "#f97316",
-  medium: "#f59e0b",
-  low: "#38bdf8",
-  info: "#8fa3ba",
+  critical: "#ff777f",
+  high: "#ffa063",
+  medium: "#ebc05f",
+  low: "#66b5ff",
+  info: "#8a9eb7",
 };
+const dayLabel = new Intl.DateTimeFormat(undefined, {
+  month: "short",
+  day: "numeric",
+  timeZone: "UTC",
+});
+const fullDate = new Intl.DateTimeFormat(undefined, {
+  day: "numeric",
+  month: "short",
+  year: "numeric",
+  timeZone: "UTC",
+});
+const compactCount = new Intl.NumberFormat(undefined, {
+  notation: "compact",
+  maximumFractionDigits: 1,
+});
+function activityDay(value: unknown, full: boolean) {
+  const day = new Date(Number(value));
+  return Number.isFinite(day.getTime())
+    ? (full ? fullDate : dayLabel).format(day)
+    : "Unknown day";
+}
+const ticks = { fill: "var(--color-muted)", fontSize: 13 };
 export function ActivityPanel({
   timeline,
-  total,
 }: {
   timeline: Dashboard["timeline"];
-  total: number;
 }) {
+  const shortSeries = timeline.length <= 8;
   return (
     <section className="panel">
       <div className="panel-heading">
         <div>
           <h2>Event activity</h2>
-          <p>Event timestamps · UTC buckets</p>
+          <p>Daily counts for the latest 90 active days · UTC</p>
         </div>
-        <span className="small-label">{formatNumber(total)} EVENTS</span>
       </div>
       {timeline.length ? (
         <div className="chart">
-          <ResponsiveContainer width="100%" height={240}>
-            <AreaChart data={timeline}>
-              <defs>
-                <linearGradient id="eventGradient" x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="0%" stopColor="#38bdf8" stopOpacity={0.26} />
-                  <stop offset="100%" stopColor="#38bdf8" stopOpacity={0} />
-                </linearGradient>
-              </defs>
+          <ResponsiveContainer width="100%" height={208}>
+            <BarChart
+              data={timeline}
+              margin={{ top: 22, right: 12, left: 4, bottom: 0 }}
+            >
               <CartesianGrid
-                stroke="#26364d"
+                stroke="var(--color-border)"
                 strokeDasharray="3 4"
                 vertical={false}
               />
               <XAxis
                 dataKey="timestamp"
-                tickFormatter={(value) =>
-                  new Date(Number(value)).toLocaleDateString(undefined, {
-                    month: "short",
-                    day: "numeric",
-                  })
-                }
-                tick={{ fill: "#8fa3ba", fontSize: 11 }}
+                tickFormatter={(value) => activityDay(value, shortSeries)}
+                tick={ticks}
                 tickLine={false}
                 axisLine={false}
-                minTickGap={40}
+                minTickGap={20}
+                tickMargin={10}
               />
               <YAxis
                 allowDecimals={false}
-                width={40}
-                tick={{ fill: "#8fa3ba", fontSize: 11 }}
+                tickFormatter={(value: number) => compactCount.format(value)}
+                width={49}
+                tick={ticks}
                 tickLine={false}
                 axisLine={false}
               />
               <Tooltip
-                labelFormatter={(value) => formatTime(Number(value))}
+                labelFormatter={(value) => activityDay(value, true)}
+                cursor={{ fill: "var(--color-elevated)" }}
                 contentStyle={{
-                  background: "#18263b",
-                  border: "1px solid #26364d",
-                  borderRadius: 8,
-                  color: "#e5edf7",
+                  background: "var(--color-surface)",
+                  border: "1px solid var(--color-border)",
+                  borderRadius: 6,
                 }}
               />
-              <Area
-                type="monotone"
+              <Bar
                 dataKey="count"
                 name="Events"
-                stroke="#38bdf8"
-                strokeWidth={2}
-                fill="url(#eventGradient)"
-              />
-            </AreaChart>
+                fill="var(--color-primary)"
+                maxBarSize={58}
+                radius={[4, 4, 0, 0]}
+                isAnimationActive={false}
+              >
+                {shortSeries && (
+                  <LabelList
+                    dataKey="count"
+                    position="top"
+                    fill="var(--color-foreground)"
+                    fontSize={14}
+                  />
+                )}
+              </Bar>
+            </BarChart>
           </ResponsiveContainer>
         </div>
       ) : (
@@ -116,56 +140,67 @@ export function SeverityPanel({
   total: number;
   onExplore: (severity: Severity) => void;
 }) {
+  const segments = counts.filter((item) => item.count > 0);
   return (
     <section className="panel">
       <div className="panel-heading">
         <div>
           <h2>Severity distribution</h2>
-          <p>As recorded in the imported logs</p>
+          <p>Select a level to inspect its events</p>
         </div>
       </div>
-      {total > 0 && (
+      <div className="severity-breakdown">
         <div className="severity-chart">
-          <ResponsiveContainer width="100%" height={155}>
-            <PieChart>
-              <Pie
-                data={counts}
-                dataKey="count"
-                nameKey="severity"
-                innerRadius={48}
-                outerRadius={65}
-                paddingAngle={2}
-                stroke="none"
-              >
-                {counts.map((item) => (
-                  <Cell key={item.severity} fill={colors[item.severity]} />
-                ))}
-              </Pie>
-              <Tooltip
-                contentStyle={{
-                  background: "#18263b",
-                  border: "1px solid #26364d",
-                  borderRadius: 8,
-                }}
-              />
-            </PieChart>
-          </ResponsiveContainer>
-        </div>
-      )}
-      <div className="severity-legend">
-        {severities.map((severity) => (
-          <button key={severity} onClick={() => onExplore(severity)}>
-            <span>
-              <i style={{ background: colors[severity] }} />
-              {severity}
-            </span>
+          {total > 0 && (
+            <ResponsiveContainer width="100%" height="100%">
+              <PieChart>
+                <Pie
+                  data={segments}
+                  dataKey="count"
+                  nameKey="severity"
+                  innerRadius="76%"
+                  outerRadius="97%"
+                  paddingAngle={2}
+                  stroke="none"
+                  isAnimationActive={false}
+                >
+                  {segments.map((item) => (
+                    <Cell key={item.severity} fill={colors[item.severity]} />
+                  ))}
+                </Pie>
+                <Tooltip
+                  contentStyle={{
+                    background: "var(--color-surface)",
+                    border: "1px solid var(--color-border)",
+                    borderRadius: 6,
+                  }}
+                  itemStyle={{ color: "var(--color-foreground)" }}
+                />
+              </PieChart>
+            </ResponsiveContainer>
+          )}
+          <div className="severity-total" aria-hidden="true">
             <strong>
-              {formatNumber(
-                counts.find((item) => item.severity === severity)?.count ?? 0,
-              )}
+              {total > 99999 ? compactCount.format(total) : formatNumber(total)}
             </strong>
-          </button>
-        ))}
+            {total === 1 ? "event" : "events"}
+          </div>
+        </div>
+        <div className="severity-legend">
+          {severities.map((severity) => (
+            <button key={severity} onClick={() => onExplore(severity)}>
+              <span>
+                <i style={{ background: colors[severity] }} />
+                {severity}
+              </span>
+              <strong>
+                {formatNumber(
+                  counts.find((item) => item.severity === severity)?.count ?? 0,
+                )}
+              </strong>
+            </button>
+          ))}
+        </div>
       </div>
     </section>
   );
@@ -209,7 +244,7 @@ export function RecentEventsPanel({
                 </span>
               </div>
               <time>{formatTime(event.timestamp)}</time>
-              <ArrowUpRight size={14} />
+              <ChevronRight size={16} aria-hidden="true" />
             </button>
           ))}
         </div>
@@ -240,7 +275,6 @@ export function WorkspacePanel({
           <h2>Workspace status</h2>
           <p>Local persistence and import activity</p>
         </div>
-        <Database size={18} className="text-primary" />
       </div>
       <dl className="status-list">
         <div>

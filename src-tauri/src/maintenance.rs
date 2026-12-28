@@ -1,5 +1,5 @@
 //! Native paths remain in the host. A restore needs a distinct, single-use selection.
-use crate::services::{dialog_path, DesktopService, FileSelection};
+use crate::services::{dialog_path, BackupScope, DesktopService, FileSelection};
 use tauri::{AppHandle, State, WebviewWindow};
 use tauri_plugin_dialog::DialogExt;
 use threattrace_core::{error::AppError, jobs::BackgroundJob, CoreError};
@@ -12,17 +12,37 @@ pub async fn backup_database(
     window: WebviewWindow,
     state: State<'_, DesktopService>,
 ) -> IpcResult<Option<BackgroundJob>> {
+    save(app, window, state, BackupScope::Database).await
+}
+#[tauri::command]
+pub async fn backup_workspace(
+    app: AppHandle,
+    window: WebviewWindow,
+    state: State<'_, DesktopService>,
+) -> IpcResult<Option<BackgroundJob>> {
+    save(app, window, state, BackupScope::Workspace).await
+}
+async fn save(
+    app: AppHandle,
+    window: WebviewWindow,
+    state: State<'_, DesktopService>,
+    scope: BackupScope,
+) -> IpcResult<Option<BackgroundJob>> {
+    let (title, ext) = match scope {
+        BackupScope::Database => ("Save database backup", "ttbackup"),
+        BackupScope::Workspace => ("Save full workspace backup", "ttworkspace"),
+    };
     let _permit = state.dialog_permit()?;
     let (sender, receiver) = tokio::sync::oneshot::channel();
     app.dialog()
         .file()
         .set_parent(&window)
-        .set_title("Save database backup")
+        .set_title(title)
         .set_file_name(format!(
-            "threattrace-{}.ttbackup",
+            "threattrace-{}.{ext}",
             chrono::Utc::now().format("%Y%m%d-%H%M%S")
         ))
-        .add_filter("ThreatTrace backup", &["ttbackup"])
+        .add_filter("ThreatTrace backup", &[ext])
         .save_file(move |file| {
             let _ = sender.send(file);
         });
@@ -32,7 +52,7 @@ pub async fn backup_database(
     else {
         return Ok(None);
     };
-    Ok(Some(state.start_backup(dialog_path(file)?).await?))
+    Ok(Some(state.start_backup(dialog_path(file)?, scope).await?))
 }
 
 #[tauri::command]
@@ -41,13 +61,33 @@ pub async fn select_database_backup(
     window: WebviewWindow,
     state: State<'_, DesktopService>,
 ) -> IpcResult<Option<FileSelection>> {
+    choose(app, window, state, BackupScope::Database).await
+}
+#[tauri::command]
+pub async fn select_workspace_backup(
+    app: AppHandle,
+    window: WebviewWindow,
+    state: State<'_, DesktopService>,
+) -> IpcResult<Option<FileSelection>> {
+    choose(app, window, state, BackupScope::Workspace).await
+}
+async fn choose(
+    app: AppHandle,
+    window: WebviewWindow,
+    state: State<'_, DesktopService>,
+    scope: BackupScope,
+) -> IpcResult<Option<FileSelection>> {
+    let (title, ext): (&str, &[&str]) = match scope {
+        BackupScope::Database => ("Choose database backup", &["ttbackup", "db", "sqlite"]),
+        BackupScope::Workspace => ("Choose full workspace backup", &["ttworkspace"]),
+    };
     let _permit = state.dialog_permit()?;
     let (sender, receiver) = tokio::sync::oneshot::channel();
     app.dialog()
         .file()
         .set_parent(&window)
-        .set_title("Choose database backup")
-        .add_filter("ThreatTrace backup", &["ttbackup", "db", "sqlite"])
+        .set_title(title)
+        .add_filter("ThreatTrace backup", ext)
         .pick_file(move |file| {
             let _ = sender.send(file);
         });
@@ -60,7 +100,9 @@ pub async fn select_database_backup(
     let path = dialog_path(file)?;
     let service = state.inner().clone();
     Ok(Some(
-        state.blocking(move |_| service.select_backup(path)).await?,
+        state
+            .blocking(move |_| service.select_backup(path, scope))
+            .await?,
     ))
 }
 
@@ -70,7 +112,20 @@ pub async fn restore_database(
     selection_id: String,
     confirmed: bool,
 ) -> IpcResult<BackgroundJob> {
-    Ok(state.start_restore(selection_id, confirmed).await?)
+    Ok(state
+        .start_restore(BackupScope::Database, selection_id, confirmed)
+        .await?)
+}
+
+#[tauri::command]
+pub async fn restore_workspace(
+    state: State<'_, DesktopService>,
+    selection_id: String,
+    confirmed: bool,
+) -> IpcResult<BackgroundJob> {
+    Ok(state
+        .start_restore(BackupScope::Workspace, selection_id, confirmed)
+        .await?)
 }
 
 #[tauri::command]

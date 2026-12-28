@@ -721,6 +721,8 @@ impl Database {
     }
 }
 
+mod evtx_writer;
+
 pub(crate) struct ImportWriter<'db> {
     db: &'db Database,
     pub(crate) connection: ManagedConnection,
@@ -743,9 +745,11 @@ impl ImportWriter<'_> {
                 "A running import can commit up to 1000 records per batch.",
             ));
         }
-        let transaction = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let transaction = crate::timed!(
+            StoreBegin,
+            self.connection
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+        )?;
         let outcome = Database::write_events(&transaction, &job.id, events, dedup, Some(token))?;
         if token.is_cancelled() {
             return Err(CoreError::Cancelled);
@@ -826,52 +830,56 @@ impl Database {
         {
             let mut duplicate_statement = transaction
                 .prepare_cached("SELECT id FROM events WHERE fingerprint=? ORDER BY id LIMIT 1")?;
-            let mut insert = transaction.prepare_cached("INSERT INTO events(timestamp,ingested_at,severity,source,event_type,host,user,source_ip,destination_ip,message,raw,fields,fingerprint,record_number,import_job_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")?;
-            for event in events {
-                if token.is_some_and(|t| t.is_cancelled()) {
-                    return Err(CoreError::Cancelled);
-                }
-                if dedup {
-                    let existing = crate::timed!(
-                        DuplicateCheck,
-                        duplicate_statement
-                            .query_row([&event.fingerprint], |row| row.get::<_, i64>(0))
-                            .optional()
-                    )?;
-                    if let Some(id) = existing {
-                        Self::write_occurrence(transaction, job_id, event, id, false)?;
-                        outcome.duplicates += 1;
+            let mut insert = transaction.prepare_cached(&evtx_writer::SINGLE)?;
+            for group in events.chunks(evtx_writer::WIDTH) {
+                if let Some(token) = token {
+                    if let Some(ids) = evtx_writer::try_group(
+                        transaction,
+                        &mut duplicate_statement,
+                        group,
+                        job_id,
+                        now,
+                        dedup,
+                        token,
+                    )? {
+                        for (event, id) in group.iter().zip(ids) {
+                            Self::write_occurrence(transaction, job_id, event, id, true)?;
+                            outcome.inserted_ids.push(id);
+                        }
+                        outcome.inserted += group.len() as u64;
                         continue;
                     }
                 }
-                let fields = crate::timed!(FieldsEncode, serde_json::to_string(&event.fields))?;
-                if fields.len() > 2 * 1024 * 1024 {
-                    return Err(validation("Flexible event fields exceed 2 MiB"));
+                for event in group {
+                    if token.is_some_and(|t| t.is_cancelled()) {
+                        return Err(CoreError::Cancelled);
+                    }
+                    if dedup {
+                        let existing = crate::timed!(
+                            DuplicateCheck,
+                            duplicate_statement
+                                .query_row([&event.fingerprint], |row| row.get::<_, i64>(0))
+                                .optional()
+                        )?;
+                        if let Some(id) = existing {
+                            Self::write_occurrence(transaction, job_id, event, id, false)?;
+                            outcome.duplicates += 1;
+                            continue;
+                        }
+                    }
+                    let fields = crate::timed!(FieldsEncode, serde_json::to_string(&event.fields))?;
+                    if fields.len() > 2 * 1024 * 1024 {
+                        return Err(validation("Flexible event fields exceed 2 MiB"));
+                    }
+                    crate::timed!(InsertWithIndexesAndFts, {
+                        evtx_writer::bind(&mut insert, 0, event, &fields, job_id, now)?;
+                        insert.raw_execute()
+                    })?;
+                    outcome.inserted += 1;
+                    let id = transaction.last_insert_rowid();
+                    Self::write_occurrence(transaction, job_id, event, id, true)?;
+                    outcome.inserted_ids.push(id);
                 }
-                crate::timed!(
-                    InsertWithIndexesAndFts,
-                    insert.execute(params![
-                        event.timestamp,
-                        now,
-                        event.severity.as_str(),
-                        event.source,
-                        event.event_type,
-                        event.host,
-                        event.user,
-                        event.source_ip,
-                        event.destination_ip,
-                        event.message,
-                        event.raw,
-                        fields,
-                        event.fingerprint,
-                        sql_integer(event.record_number)?,
-                        job_id
-                    ])
-                )?;
-                outcome.inserted += 1;
-                let id = transaction.last_insert_rowid();
-                Self::write_occurrence(transaction, job_id, event, id, true)?;
-                outcome.inserted_ids.push(id);
             }
         }
         Ok(outcome)

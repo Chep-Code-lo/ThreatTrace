@@ -72,7 +72,7 @@ export interface DatabaseStatus {
 }
 export interface DatabaseJob {
   id: string;
-  kind: "backup" | "restore";
+  kind: "backup" | "restore" | "workspace_backup" | "workspace_restore";
   status: "pending" | "running" | "completed" | "cancelled" | "failed";
   processed: number;
   total: number;

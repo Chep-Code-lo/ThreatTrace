@@ -29,6 +29,8 @@ Times are UTC Unix milliseconds. Unknown event times remain null. Import time is
 
 The core owns the [EVTX reader](imports.md#binary-windows-event-logs), runs it on the import parser worker and passes one bounded record at a time to normalization. The untrusted binary file never enters the UTF-8 file reader. Only rendered XML is passed to the existing XML field decoder. No new Tauri command or permission is needed.
 
+The EVTX writer attempts one parameterized INSERT for ten ordered new records when their raw XML, message and serialized fields together fit within 128 KiB. It maps returned IDs using reader record numbers, independent of RETURNING order or gaps. It falls back before writing on partial groups, duplicates during deduplication or oversized groups. All inserts retain the schema's per-row FTS5 triggers. No new transaction or worker is introduced.
+
 Migration 005 adds optional source SHA-256 and modification time to import jobs, exact BLOB frames with parser version in `evtx_records` and per-import positions in `evtx_occurrences`. The occurrence table also records skipped duplicates. The writer commits these rows with the event, FTS update and job counters. Final success publishes the complete source digest. The existing `get_event` command loads a single frame as hexadecimal only for interactive inspection. Lists, search and automatic analysis omit the BLOB. Keep the original source for shared templates, name tables, chunk metadata and custody.
 
 ## Detection and analysis
@@ -77,11 +79,17 @@ The bundled Enterprise dataset supplies tactics, techniques and source metadata.
 
 The native host grants restore access separately from log selections. Only the selected name, size and opaque ID reach the WebView. Confirmation consumes the grant. The host rechecks file metadata, blocks application-storage paths and admits one maintenance operation at a time.
 
-The SQLite backup API copies a read transaction in 128-page steps. It captures committed WAL data. A temporary output is checked and synced before publication under a new filename. Backup files are unencrypted, standalone SQLite databases. The backup omits the running backup job and includes an audit entry.
+The SQLite backup API copies a read transaction in 128-page steps. It captures committed WAL data. A temporary output is checked and synced before publication under a new filename. Database-only `.ttbackup` files are unencrypted, standalone SQLite databases. The backup omits the running backup job and includes an audit entry.
 
 Restore copies the selected file into private staging in 256 KiB chunks. It checks the standalone file header, schema objects against the bundled migrations, migration history, SQLite integrity, foreign keys and FTS5 external content. Older supported versions migrate in staging. Restored feeds and AI are disabled and cached evidence verification results are cleared. Validation checks consistency and cannot authenticate the origin of a file. Use backups from a trusted source.
 
 The final page copy takes an exclusive lock shared by all clones of the running database factory. Active job checks guard the gaps between batch connections. An incomplete SQLite copy rolls back. Success refreshes Rust caches and resets desktop query data, including inactive details whose numeric IDs could now refer to other records. Cancellation is cooperative and cannot undo a committed replacement. The guard is process-local. Close other instances before maintenance and allow space for staging and the destination journal.
+
+### Full workspace snapshots
+
+Three extra main-window commands share the single maintenance worker, scoped native grants and database-job observer. The host binds selection grants to the chosen format. A grant for one format cannot authorize replacement using the other. The original standalone `.ttbackup` workflow remains available. No migration changes the existing schema 9.
+
+The `.ttworkspace` format uses a sealed SQLite snapshot as its inventory. It captures only committed evidence rows, then checks the size and SHA-256 of each referenced immutable managed copy during streaming. The presence of an unrelated or orphan file in the directory never makes it part of a backup. Each restore builds an isolated database and a new directory of synced evidence under the evidence root. After extraction Rust reopens the staged files and verifies their SHA-256 values independently of the archive stream. The staged database references only that directory. The final SQLite backup transaction makes the two visible together. This avoids a window in which the live database would refer to a half-swapped evidence tree. A process exit before commit leaves the previous database and evidence usable. Older evidence stays available for database-only restores. See [format, resource checks and recovery](recovery-testing.md#full-workspace-backup).
 
 ## Evolution
 

@@ -58,6 +58,7 @@ struct Record {
     fields: Map<String, Value>,
     stack: Vec<(String, String)>,
     elements: usize,
+    values: usize,
     binary: bool,
     error: Option<String>,
 }
@@ -69,6 +70,12 @@ impl Record {
                 "XML field names must contain 1–128 printable bytes.",
             ));
         }
+        // Repeated attributes with the same key bypass the distinct-field
+        // count. Stop before growing a large array of tiny JSON values.
+        if self.binary && self.values >= 16_384 {
+            return Err(invalid("EVTX record exceeds 16,384 decoded field values."));
+        }
+        self.values += 1;
         let value = Value::String(value);
         match self.fields.get_mut(&key) {
             Some(Value::Array(values)) => values.push(value),
@@ -373,5 +380,27 @@ fn read_document<R: Read>(
             }
             _ => return Err(invalid(MALFORMED)),
         }
+    }
+}
+
+#[cfg(test)]
+mod resource_tests {
+    use super::*;
+    #[test]
+    fn repeated_attribute_values_have_a_separate_heap_budget() {
+        let attributes = (0..32).map(|i| format!(" k{i}=\"x\"")).collect::<String>();
+        let make = |n| {
+            format!(
+                "<Event>{}</Event>",
+                format!("<Field{attributes}/>").repeat(n)
+            )
+        };
+        let token = CancellationToken::new();
+        let normal = rendered_fields(&make(512), &token).unwrap();
+        assert_eq!(normal["Field.k0"].as_array().unwrap().len(), 512);
+        assert!(rendered_fields(&make(513), &token)
+            .unwrap_err()
+            .to_string()
+            .contains("16,384"));
     }
 }

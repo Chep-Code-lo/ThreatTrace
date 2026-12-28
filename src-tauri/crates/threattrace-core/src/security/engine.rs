@@ -145,8 +145,10 @@ impl Database {
             if token.is_cancelled() {
                 return Err(CoreError::Cancelled);
             }
-            let tx =
-                connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            let tx = crate::timed!(
+                AnalysisBegin,
+                connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            )?;
             {
                 // Bind only integer IDs. Consume normalized projections one at a time.
                 let mut statement = tx.prepare_cached(&projection)?;

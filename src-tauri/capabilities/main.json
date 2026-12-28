@@ -55,6 +55,7 @@
     "allow-cancel-analysis",
     "allow-get-dashboard", "allow-query-events", "allow-get-event", "allow-list-sources",
     "allow-get-database-status", "allow-select-import-files", "allow-preview-import",
+    "allow-backup-workspace", "allow-select-workspace-backup", "allow-restore-workspace",
     "allow-backup-database", "allow-select-database-backup", "allow-restore-database",
     "allow-get-database-job", "allow-cancel-database-job",
     "allow-start-import", "allow-cancel-import", "allow-list-import-jobs",

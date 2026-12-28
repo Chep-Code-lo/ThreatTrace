@@ -204,7 +204,10 @@ export default function EvidencePage() {
               />
             )}
             <div className="panel-heading">
-              <span>{formatNumber(list.data.total)} evidence records</span>
+              <span>
+                {formatNumber(list.data.total)} evidence{" "}
+                {list.data.total === 1 ? "record" : "records"}
+              </span>
               <Pager
                 back={
                   pages.length ? () => setPages(pages.slice(0, -1)) : undefined
