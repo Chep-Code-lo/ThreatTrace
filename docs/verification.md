@@ -1,4 +1,65 @@
-# Verified initial MVP
+# Desktop verification
+
+## Continuation on Windows · 2026-12-28
+
+The clean e375a08 baseline passed 50 Rust and 17 frontend tests. The EVTX milestone passed 63 Rust and 19 frontend tests. The detection milestone passed 65 Rust and 21 frontend tests, including cancellation followed by another scan. All three passed workspace checks, strict Clippy, both format checks, ESLint and the TypeScript/Vite build. The initial EVTX release build succeeded. The [benchmark](performance.md) uses a separate optimized example.
+
+```powershell
+. .\scripts\Import-BuildEnvironment.ps1
+cargo fmt --all -- --check
+cargo check --workspace
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+npm run format:check
+npm run lint
+npm test
+npm run build
+npm run tauri build -- --debug --no-bundle
+node scripts/desktop-smoke.mjs
+npm run tauri build -- --no-bundle
+```
+
+The native smoke script uses isolated debug data and process-specific Windows dialogs. It checks JSONL, Explorer, CSV, backup, confirmed restore, XML, EVTX auto and explicit selection, seven inserted and seven duplicates, precision-safe identifiers, full source SHA-256, rendered XML and original frame bytes. It also changes an alert to triage, disables a rule, verifies that the alert retains version one, then rescans nine events without duplicating alerts. SQLite quick and foreign key checks passed for the isolated detection dataset. No personal log file is required. The synthetic binary fixture also decoded as seven records in Windows Event Log Reader.
+
+The local indicator milestone passed all 67 Rust and 23 frontend tests. The debug smoke test changed an observed indicator to suspicious, added it to the watchlist, checked related events and alerts and used native dialogs to export four source records for three indicators and read them back. No duplicate indicators or observations were created. The optimized Windows build for detections passed. A later overlapping build picked up the correlation module declaration before its implementation existed and failed on an unresolved import. The final verification below supersedes that intermediate attempt.
+
+The correlation milestone passed the Rust suite (70 tests), frontend suite (25 tests) and the Windows debug smoke run. It verified a nine-event chronological timeline, unknown times last, seven matched host events, group focus and return to the full timeline. Core tests separately cover extreme timestamps, process ambiguity, distinct indicators sharing event IDs, sequence scope, cancellation and persisted pages.
+
+The investigation milestone passed all 71 Rust tests, 27 frontend tests and the expanded debug smoke test. The native script follows a bookmark from EVTX inspection, creates a case, attaches the event, records a note, changes the status, checks four audit entries and reads the resulting timeline. The previously queued optimized build completed successfully once the correlation implementation was in place.
+
+The evidence milestone passed format checks, workspace check, strict Clippy, 74 Rust and 29 frontend tests, ESLint, production frontend and debug Tauri builds, and the Windows smoke test. The script acquired the synthetic EVTX through a separate native grant, verified its case link, SHA-256 and custody, compared the exported .bin byte-for-byte, checked the original again and parsed the full JSON manifest. The isolated schema 7 workspace returned `ok` from SQLite quick_check and zero rows from foreign_key_check. Deferred foreign key failure tests exercise cleanup on commit failure.
+
+The offline ATT&CK milestone passed 75 Rust and 30 frontend tests, strict Clippy, both format checks, lint, frontend build and debug desktop smoke. The 27-alert regression case changed the current rule mapping and verified two pages of historical matches and a single distinct case. Smoke checked the local dataset size, version-one observations after disabling version two and the severity filter. EXPLAIN QUERY PLAN showed the migration 008 covering index on the case join.
+
+Local CSV feed testing passed all 76 Rust and 31 frontend tests and native smoke. It checked one new indicator, one existing indicator with a suspicious local verdict and one invalid row. The desktop exposed no endpoint and no enabled remote feed.
+
+Reporting increased the suites to 78 Rust and 33 frontend tests. The first strict TypeScript build caught a missing job timestamp type and unchecked test array indices. Both were corrected. Workspace format, check, strict Clippy and tests, frontend format, lint, tests and production build then passed. Rust tests include a 110-event Unicode sample, 64 KiB preview bound, cancelled generation, scope validation, all four desktop renderers, and attempts to replace existing files. `node scripts/verify-ipc.mjs` verified 66 application commands across the Tauri build manifest, handler registry, generated allow files, main-window capability and typed calls. The only core permissions are event listen and unlisten. The P9 debug build and native smoke run previewed all nine report types, checked each serialized response against 64 KiB and verified a JSON report with nine event rows, application version and completed job.
+
+### Final hardening checks on Windows
+
+After statement caching, transaction-level metrics, cancellation registry changes and evidence failure handling, all 80 Rust tests passed, including a second run with `cargo test --workspace --locked --quiet`. The suite consisted of 72 portable units, 5 desktop units and 3 integration tests. Format checks, workspace check, strict all-target Clippy, lint, 33 frontend tests across 14 files, production frontend and debug Tauri builds, command verification and `git diff --check` passed. The Rust toolchain is standalone. No alternate toolchain was run.
+
+The final debug smoke test passed every listed workflow on WebView2, from backup and import through the nine report previews and native save. A subsequent read-only database check found schema 8, nine events, seven exact EVTX frames, fourteen source occurrences, one case, one evidence record, one report audit entry and no enabled or endpoint-bearing feeds. Every background job was complete. SQLite `integrity_check` returned `ok` and `foreign_key_check` was empty. See [measurements](performance.md) for the debug launch observation and release example runs.
+
+### Windows x64 packaging
+
+```powershell
+npm run tauri build -- --no-bundle
+npm run tauri -- bundle --bundles nsis
+npm run tauri -- bundle --bundles msi
+```
+
+The optimized build and both bundle commands passed. Tauri used the local NSIS tools and downloaded and hash-verified WiX 3.14.1 at build time. Windows version metadata shows ThreatTrace 0.1.0 for the executable and NSIS installer. Read-only Windows Installer database inspection found product ThreatTrace 0.1.0, an embedded app.cab and a 23,117,312-byte application entry. These files are local build artifacts under `target/release` and are excluded from Git.
+
+| File | Bytes | SHA-256 |
+| --- | ---: | --- |
+| `threattrace.exe` | 23,117,312 | `1ADC6D303E648A1E99C8B84F3A193B48393361688ACEA5BEB84C0272DD3030F2` |
+| `bundle/nsis/ThreatTrace_0.1.0_x64-setup.exe` | 5,941,080 | `19330348765ABE176C05B108A5794ADD26CECA7B2CB17114502D2DECA2849ECC` |
+| `bundle/msi/ThreatTrace_0.1.0_x64_en-US.msi` | 8,392,704 | `CEC7E978C96643171C2B85F77FA88ACF32989E3C6C6A7C02772AA48D71586854` |
+
+All three Authenticode results were `NotSigned`. No installer was executed, distribution signed, Git change published or user workspace opened by the optimized build. Clean Windows install, upgrade, uninstall and release startup, non-Windows builds and a physical drag-and-drop gesture remain unverified. WebView2 is required. Installers may need to provision it on a machine where it is absent. The local Ubuntu WSL environment could see the workspace but lacked Cargo, GTK 3 and WebKitGTK 4.1 development files, so Linux desktop checks were environment-blocked. No system packages were installed.
+
+## Verified initial MVP
 
 This is the historical MVP baseline. The current code, test counts and executable are covered in [development status](DEVELOPMENT_STATUS.md).
 

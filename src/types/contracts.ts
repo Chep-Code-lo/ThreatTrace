@@ -22,6 +22,14 @@ export interface EventSummary {
   importJobId: string;
 }
 export interface EventDetail extends EventSummary {
+  evtx?: {
+    sourceName: string;
+    sourceSha256: string | null;
+    sourceModifiedAt: number | null;
+    fileOffset: string;
+    parser: string;
+    frameHex: string;
+  };
   raw: string;
   fields: unknown;
   recordNumber: number;
@@ -87,6 +95,7 @@ export const importFormats = [
   "tsv",
   "syslog",
   "xml",
+  "evtx",
   "text",
 ] as const;
 export type ImportFormat = (typeof importFormats)[number];
@@ -115,6 +124,8 @@ export type ImportStatus =
   | "cancelled"
   | "failed";
 export interface ImportJob {
+  sourceSha256: string | null;
+  sourceModifiedAt: number | null;
   id: string;
   name: string;
   format: ImportFormat;

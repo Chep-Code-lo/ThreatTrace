@@ -1,4 +1,6 @@
 //! Bounded, read-only ingestion of untrusted local log files.
+mod evtx;
+pub(crate) const EVTX_PARSER: &str = "evtx 0.18.0";
 mod normalize;
 pub(crate) mod reader;
 mod xml;
@@ -50,18 +52,18 @@ impl ImportService {
         })?;
         let options_for_check = options.clone();
         let path_for_check = path.clone();
-        let (total_bytes, format) = tokio::task::spawn_blocking(move || {
+        let (total_bytes, modified, format) = tokio::task::spawn_blocking(move || {
             validate_file(&path_for_check)?;
-            let total_bytes = std::fs::metadata(&path_for_check)?.len();
-            let format = match options_for_check.format {
-                Some(format) => format,
-                None => detect_format(&path_for_check)?,
-            };
-            Ok::<_, CoreError>((total_bytes, format))
+            let metadata = std::fs::metadata(&path_for_check)?;
+            let format = detect_format(&path_for_check, options_for_check.format)?;
+            Ok::<_, CoreError>((metadata.len(), metadata.modified().ok(), format))
         })
         .await
         .map_err(|e| CoreError::Worker(e.to_string()))??;
         let job = ImportJob {
+            source_sha256: None,
+            source_modified_at: modified
+                .map(|t| chrono::DateTime::<Utc>::from(t).timestamp_millis()),
             id: uuid::Uuid::new_v4().to_string(),
             name,
             format,
@@ -91,7 +93,9 @@ impl ImportService {
         tokio::spawn(async move {
             let _permit = permit;
             let id = job_to_run.id.clone();
-            service.run(path, options, job_to_run, cancellation).await;
+            service
+                .run(path, options, job_to_run, modified, cancellation)
+                .await;
             match service.active.lock() {
                 Ok(mut active) => {
                     active.remove(&id);
@@ -120,6 +124,7 @@ impl ImportService {
         path: PathBuf,
         options: ImportOptions,
         initial_job: ImportJob,
+        modified: Option<std::time::SystemTime>,
         token: CancellationToken,
     ) {
         let (sender, receiver) = mpsc::channel::<Batch>(2);
@@ -128,42 +133,59 @@ impl ImportService {
         let mapping = options.mapping.clone();
         let batch_size = options.batch_size;
         let parsing_token = token.clone();
+        let expected = (initial_job.total_bytes, modified);
         let parser = tokio::task::spawn_blocking(move || {
             let mut batch = Batch::default();
-            let result = walk_records(&path, format, &parsing_token, |record| {
-                batch.bytes_read = record.bytes_read;
-                batch.processed += 1;
-                match normalize_record(record, &source, &mapping, format) {
-                    Ok(event) => {
-                        batch.memory_bytes += event.raw.len() * 3;
-                        batch.events.push(event);
+            let result =
+                reader::read_source(&path, format, &parsing_token, Some(expected), |record| {
+                    if parsing_token.is_cancelled() {
+                        return Err(CoreError::Cancelled);
                     }
-                    Err(error) => batch.errors.push(error),
-                }
-                if batch.processed as usize >= batch_size || batch.memory_bytes >= MAX_BATCH_BYTES {
-                    sender
-                        .blocking_send(std::mem::take(&mut batch))
-                        .map_err(|_| CoreError::Worker("Import writer stopped".into()))?;
-                }
-                Ok(true)
-            });
+                    let bytes_read = record.bytes_read;
+                    let item = normalize_record(record, &source, &mapping, format);
+                    let size = match &item {
+                        Ok(event) => {
+                            event.raw.len()
+                                + event.message.len()
+                                + json_bytes(&event.fields)?
+                                + event.evtx.as_ref().map_or(0, |frame| frame.bytes.len())
+                        }
+                        Err(error) => error.raw_excerpt.len() + error.message.len(),
+                    };
+                    if batch.processed > 0 && batch.memory_bytes + size > MAX_BATCH_BYTES {
+                        send_batch(&sender, &parsing_token, std::mem::take(&mut batch))?;
+                    }
+                    batch.bytes_read = bytes_read;
+                    batch.processed += 1;
+                    batch.memory_bytes += size;
+                    match item {
+                        Ok(event) => batch.events.push(event),
+                        Err(error) => batch.errors.push(error),
+                    }
+                    if batch.processed as usize >= batch_size
+                        || batch.memory_bytes >= MAX_BATCH_BYTES
+                    {
+                        send_batch(&sender, &parsing_token, std::mem::take(&mut batch))?;
+                    }
+                    Ok(true)
+                });
             if batch.processed > 0 {
-                sender
-                    .blocking_send(batch)
-                    .map_err(|_| CoreError::Worker("Import writer stopped".into()))?;
+                send_batch(&sender, &parsing_token, batch)?;
             }
             result
         });
         let database = self.database.clone();
         let writer_job = initial_job.clone();
         let deduplicate = options.deduplicate;
+        let writer_token = token.clone();
         let writer = tokio::task::spawn_blocking(move || {
-            consume_batches(database, writer_job, receiver, deduplicate)
+            consume_batches(database, writer_job, receiver, deduplicate, &writer_token)
         });
         let parser_result = parser
             .await
             .map_err(|e| CoreError::Worker(e.to_string()))
             .and_then(|result| result);
+        let source_sha256 = parser_result.as_ref().ok().cloned().flatten();
         let writer_result = writer.await;
         let (mut job, failure) = match writer_result {
             Ok(WriterOutcome { job, error }) => (job, error.or_else(|| parser_result.err())),
@@ -187,10 +209,11 @@ impl ImportService {
         {
             job.status = ImportStatus::Cancelled;
         } else if let Some(error) = failure {
-            tracing::error!(job_id = %job.id, error = ?error, "import failed");
+            tracing::error!(job_id = %job.id, category = error.category(), "import failed");
             job.status = ImportStatus::Failed;
             job.error = Some(safe_job_error(&error));
         } else {
+            job.source_sha256 = source_sha256;
             job.bytes_read = job.total_bytes;
             job.status = if job.failed > 0 {
                 ImportStatus::CompletedWithErrors
@@ -203,10 +226,10 @@ impl ImportService {
         match tokio::task::spawn_blocking(move || database.update_import_job(&job)).await {
             Ok(Ok(())) => {}
             Ok(Err(error)) => {
-                tracing::error!(job_id = %id, error = ?error, "failed to persist final import status")
+                tracing::error!(job_id = %id, category = error.category(), "failed to persist final import status")
             }
             Err(error) => {
-                tracing::error!(job_id = %id, %error, "failed to join final import status worker")
+                tracing::error!(job_id = %id, panicked = error.is_panic(), "failed to join final import status worker")
             }
         }
     }
@@ -221,6 +244,16 @@ struct Batch {
     memory_bytes: usize,
 }
 
+fn send_batch(sender: &mpsc::Sender<Batch>, token: &CancellationToken, batch: Batch) -> Result<()> {
+    tokio::runtime::Handle::current().block_on(async {
+        tokio::select! {
+            biased;
+            _ = token.cancelled() => Err(CoreError::Cancelled),
+            result = sender.send(batch) => result.map_err(|_| CoreError::Worker("Import writer stopped".into())),
+        }
+    })
+}
+
 struct WriterOutcome {
     job: ImportJob,
     error: Option<CoreError>,
@@ -231,6 +264,7 @@ fn consume_batches(
     mut job: ImportJob,
     mut receiver: mpsc::Receiver<Batch>,
     deduplicate: bool,
+    token: &CancellationToken,
 ) -> WriterOutcome {
     job.status = ImportStatus::Running;
     if let Err(error) = database.update_import_job(&job) {
@@ -240,12 +274,19 @@ fn consume_batches(
         };
     }
     while let Some(batch) = receiver.blocking_recv() {
+        if token.is_cancelled() {
+            return WriterOutcome {
+                job,
+                error: Some(CoreError::Cancelled),
+            };
+        }
         let inserted = match database.commit_import_batch(
             &mut job,
             &batch.events,
             &batch.errors,
             batch.bytes_read,
             deduplicate,
+            token,
         ) {
             Ok(inserted) => inserted,
             Err(error) => {
@@ -255,7 +296,7 @@ fn consume_batches(
                 }
             }
         };
-        if let Err(error) = database.analyze_event_ids(&inserted.inserted_ids) {
+        if let Err(error) = database.analyze_import_ids(&inserted.inserted_ids, token) {
             return WriterOutcome {
                 job,
                 error: Some(error),
@@ -275,7 +316,15 @@ fn normalize_record(
     let raw = record.raw;
     let result = match record.error {
         Some(message) => Err(CoreError::Validation(message)),
-        None => normalize::normalize(&raw, number, source, mapping, format, record.fields),
+        None => normalize::normalize(
+            &raw,
+            number,
+            source,
+            mapping,
+            format,
+            record.fields,
+            record.evtx,
+        ),
     };
     result.map_err(|error| ImportRecordError {
         record_number: number,
@@ -289,14 +338,29 @@ fn normalize_record(
     })
 }
 
-/// Preview at most five logical records and at most 64 KiB of returned raw data.
+// Account for escaped JSON without materializing another copy in the queue.
+fn json_bytes(value: &impl serde::Serialize) -> Result<usize> {
+    #[derive(Default)]
+    struct Size(usize);
+    impl std::io::Write for Size {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0 += buf.len();
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut size = Size::default();
+    serde_json::to_writer(&mut size, value)?;
+    Ok(size.0)
+}
+
+/// Preview at most five logical records with a 64 KiB serialized response.
 pub fn preview(path: &Path, options: &ImportOptions) -> Result<ImportPreview> {
     validate_options(options)?;
     validate_file(path)?;
-    let format = match options.format {
-        Some(format) => format,
-        None => detect_format(path)?,
-    };
+    let format = detect_format(path, options.format)?;
     let source = path
         .file_name()
         .and_then(|name| name.to_str())
@@ -319,7 +383,7 @@ pub fn preview(path: &Path, options: &ImportOptions) -> Result<ImportPreview> {
                             .cloned(),
                     );
                 }
-                let encoded_size = serde_json::to_vec(&event.fields)?.len();
+                let encoded_size = json_bytes(&event.fields)?;
                 if encoded_size <= MAX_PREVIEW_BYTES.saturating_sub(bytes) {
                     bytes += encoded_size;
                     records.push(event.fields);
@@ -336,13 +400,30 @@ pub fn preview(path: &Path, options: &ImportOptions) -> Result<ImportPreview> {
     }
     let fields: Vec<String> = fields.into_iter().take(256).collect();
     let mapping = normalize::suggest_mapping(&fields, &options.mapping);
-    Ok(ImportPreview {
+    let mut preview = ImportPreview {
         format,
         fields,
         records,
         errors,
         mapping,
-    })
+    };
+    // Include keys, mappings and errors in the IPC cap as well as record data.
+    if json_bytes(&preview)? > MAX_PREVIEW_BYTES {
+        preview
+            .errors
+            .push("Preview trimmed to the 64 KiB response limit.".into());
+        while json_bytes(&preview)? > MAX_PREVIEW_BYTES {
+            if preview.records.pop().is_none() {
+                preview.fields.truncate(preview.fields.len() / 2);
+                if preview.fields.is_empty() {
+                    return Err(CoreError::Validation(
+                        "Preview metadata exceeds 64 KiB.".into(),
+                    ));
+                }
+            }
+        }
+    }
+    Ok(preview)
 }
 
 fn validate_options(options: &ImportOptions) -> Result<()> {

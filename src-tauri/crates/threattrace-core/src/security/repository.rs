@@ -48,6 +48,7 @@ pub(super) fn ioc_row(row: &Row<'_>) -> rusqlite::Result<Ioc> {
 pub(super) const ALERT_COLUMNS:&str="a.id,a.event_id,a.rule_id,a.rule_version,a.title,a.description,a.severity,a.confidence,a.status,a.notes,a.evidence_event_ids,a.created_at";
 pub(super) const IOC_COLUMNS: &str =
     "id,kind,value,verdict,reputation,confidence,tags,watchlist,first_seen,last_seen";
+pub(super) const IOC_FILTER: &str = " WHERE value LIKE ?1 AND (?2 IS NULL OR kind=?2) AND (?3 IS NULL OR verdict=?3) AND (?4 IS NULL OR watchlist=?4)";
 fn limit(value: u32) -> Result<u32> {
     if value > 100 {
         return Err(CoreError::Validation(
@@ -106,9 +107,45 @@ impl Database {
     }
     pub fn list_rules(&self) -> Result<Vec<RuleRecord>> {
         let connection = self.connect()?;
-        let mut stmt=connection.prepare("SELECT definition,executions,matches,elapsed_micros,updated_at FROM detection_rules ORDER BY id LIMIT100".replace("LIMIT100","LIMIT 100").as_str())?;
+        // Legacy workspaces can exceed new write limits. Refuse a partial
+        // scan rather than silently omitting rules or allocating without bound.
+        let oversized: bool = connection.query_row(
+            "SELECT COUNT(*)>1024 OR coalesce(SUM(length(CAST(definition AS BLOB))),0)>8388608 FROM detection_rules", [], |r| r.get(0))?;
+        if oversized {
+            return Err(CoreError::Validation(
+                "Rule registry exceeds 1024 rules or 8 MiB. Review the registry before analysis."
+                    .into(),
+            ));
+        }
+        self.rule_rows(&connection, "", 1024)
+    }
+
+    pub fn query_rules(&self, cursor: Option<&str>) -> Result<RulePage> {
+        let cursor = cursor.unwrap_or("");
+        if cursor.len() > 128 {
+            return Err(CoreError::Validation("Invalid rule cursor.".into()));
+        }
+        let conn = self.connect()?;
+        let mut items = self.rule_rows(&conn, cursor, 26)?;
+        let more = items.len() > 25;
+        items.truncate(25);
+        let next_cursor = if more {
+            items.last().map(|item| item.definition.id.clone())
+        } else {
+            None
+        };
+        Ok(RulePage { items, next_cursor })
+    }
+
+    fn rule_rows(
+        &self,
+        connection: &rusqlite::Connection,
+        after: &str,
+        limit: u32,
+    ) -> Result<Vec<RuleRecord>> {
+        let mut stmt=connection.prepare("SELECT definition,executions,matches,elapsed_micros,updated_at FROM detection_rules WHERE id>? ORDER BY id LIMIT ?")?;
         let result = stmt
-            .query_map([], |r| {
+            .query_map(params![after, limit], |r| {
                 Ok(RuleRecord {
                     definition: decode(r.get(0)?, 0)?,
                     executions: r.get::<_, i64>(1)?.max(0) as u64,
@@ -119,6 +156,34 @@ impl Database {
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(result)
+    }
+    pub fn rule_versions(&self, id: &str, cursor: Option<u32>) -> Result<VersionPage> {
+        if id.is_empty() || id.len() > 128 || cursor == Some(0) {
+            return Err(CoreError::Validation(
+                "Invalid rule identifier or version cursor.".into(),
+            ));
+        }
+        let conn = self.connect()?;
+        let mut statement=conn.prepare("SELECT definition,created_at FROM rule_versions WHERE rule_id=? AND version<? ORDER BY version DESC LIMIT 11")?;
+        let mut items = statement
+            .query_map(
+                params![id, cursor.map(i64::from).unwrap_or(i64::MAX)],
+                |row| {
+                    Ok(RuleVersion {
+                        definition: decode(row.get(0)?, 0)?,
+                        created_at: row.get(1)?,
+                    })
+                },
+            )?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let more = items.len() > 10;
+        items.truncate(10);
+        let next_cursor = if more {
+            items.last().map(|v| v.definition.version)
+        } else {
+            None
+        };
+        Ok(VersionPage { items, next_cursor })
     }
     pub fn get_rule(&self, id: &str) -> Result<RuleDefinition> {
         self.connect()?
@@ -141,17 +206,31 @@ impl Database {
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?;
-        let mut stored = rule.clone();
+        let stored = rule.clone();
+        let text = serde_json::to_string(&stored)?;
         if let Some((version, definition)) = previous {
-            if definition == serde_json::to_string(rule)? {
-                return Ok(rule.clone());
+            if definition == text {
+                return Ok(stored);
             }
-            stored.version = version
-                .checked_add(1)
-                .ok_or_else(|| CoreError::Validation("Rule version overflow".into()))?;
+            if version.checked_add(1) != Some(rule.version) {
+                return Err(CoreError::Validation(
+                    "The rule changed. Reload it and submit the next version.".into(),
+                ));
+            }
+        } else if rule.version != 1 {
+            return Err(CoreError::Validation(
+                "New rules start at version 1.".into(),
+            ));
+        }
+        let exceeds:bool=tx.query_row(
+            "SELECT COUNT(*)>=1024 OR coalesce(SUM(length(CAST(definition AS BLOB))),0)+?>8388608 FROM detection_rules WHERE id<>?",
+            params![text.len() as i64,rule.id], |r|r.get(0))?;
+        if exceeds {
+            return Err(CoreError::Validation(
+                "The rule registry is limited to 1024 rules and 8 MiB.".into(),
+            ));
         }
         let now = chrono::Utc::now().timestamp_millis();
-        let text = serde_json::to_string(&stored)?;
         tx.execute("INSERT INTO detection_rules(id,name,enabled,severity,confidence,version,definition,updated_at) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,enabled=excluded.enabled,severity=excluded.severity,confidence=excluded.confidence,version=excluded.version,definition=excluded.definition,updated_at=excluded.updated_at",params![stored.id,stored.name,stored.enabled,stored.severity.as_str(),stored.confidence,stored.version,text,now])?;
         tx.execute(
             "INSERT INTO rule_versions(rule_id,version,definition,created_at) VALUES(?,?,?,?)",
@@ -217,6 +296,16 @@ impl Database {
                 .collect::<Vec<_>>(),
         )?)
     }
+    /// Use the event index to include matches even when unrelated alerts are newer.
+    pub(crate) fn report_alerts(&self, ids: &[i64], limit: u32) -> Result<Vec<Alert>> {
+        let connection = self.connect()?;
+        let mut statement = connection.prepare(&format!(
+            "SELECT {ALERT_COLUMNS} FROM alerts a WHERE a.event_id IN
+             (SELECT value FROM json_each(?1)) ORDER BY a.id DESC LIMIT ?2"
+        ))?;
+        let rows = statement.query_map(params![serde_json::to_string(ids)?, limit], alert_row)?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
     pub fn query_alerts(&self, request: &AlertQuery) -> Result<AlertPage> {
         let page = limit(request.limit)?;
         if request.query.len() > 512 || request.cursor.is_some_and(|v| v <= 0) {
@@ -273,10 +362,11 @@ impl Database {
             || request.status == "false_positive" && request.notes.trim().is_empty()
         {
             return Err(CoreError::Validation(
-                "False positives require a reason; notes are limited to8KiB".into(),
+                "False positives require a reason. Review notes are limited to 8 KiB.".into(),
             ));
         }
-        let connection = self.connect()?;
+        let mut db = self.connect()?;
+        let connection = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         if connection.execute(
             "UPDATE alerts SET status=?,notes=? WHERE id=?",
             params![request.status, request.notes, request.id],
@@ -291,6 +381,7 @@ impl Database {
             &request.id.to_string(),
             serde_json::json!({"status":request.status,"reason":request.notes}),
         )?;
+        connection.commit()?;
         self.invalidate()?;
         self.alert(request.id)
     }
@@ -334,27 +425,51 @@ impl Database {
         })
     }
     pub fn upsert_ioc(&self, input: &IocInput) -> Result<Ioc> {
-        let value = validate_input(input)?;
-        let now = chrono::Utc::now().timestamp_millis();
+        let id = self.apply_indicators(std::slice::from_ref(input))?;
+        self.ioc(id)
+    }
+    pub(super) fn apply_indicators(&self, items: &[IocInput]) -> Result<i64> {
         let mut connection = self.connect()?;
         let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        tx.execute("INSERT INTO iocs(kind,value,verdict,reputation,confidence,tags,watchlist,first_seen,last_seen) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(kind,value) DO UPDATE SET verdict=excluded.verdict,reputation=excluded.reputation,confidence=excluded.confidence,tags=excluded.tags,watchlist=excluded.watchlist,last_seen=excluded.last_seen",params![input.kind,value,input.verdict,input.reputation,input.confidence,serde_json::to_string(&input.tags)?,input.watchlist,now,now])?;
-        let id: i64 = tx.query_row(
-            "SELECT id FROM iocs WHERE kind=? AND value=?",
-            params![input.kind, value],
-            |r| r.get(0),
-        )?;
-        tx.execute("INSERT INTO ioc_sources(ioc_id,source,observed_at) VALUES(?,?,?) ON CONFLICT(ioc_id,source) DO UPDATE SET observed_at=excluded.observed_at",params![id,input.source,now])?;
-        audit(
-            &tx,
-            "ioc_updated",
-            "ioc",
-            &id.to_string(),
-            serde_json::json!({"verdict":input.verdict,"source":input.source}),
-        )?;
+        let now = chrono::Utc::now().timestamp_millis();
+        let mut last_id = 0;
+        {
+            let mut write = tx.prepare_cached(
+                "INSERT INTO iocs(kind,value,verdict,reputation,confidence,tags,watchlist,first_seen,last_seen)
+                 VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(kind,value) DO UPDATE SET
+                 verdict=excluded.verdict,reputation=excluded.reputation,confidence=excluded.confidence,
+                 tags=excluded.tags,watchlist=excluded.watchlist RETURNING id")?;
+            let mut source = tx.prepare_cached("INSERT INTO ioc_sources(ioc_id,source,observed_at)
+                 VALUES(?,?,?) ON CONFLICT(ioc_id,source) DO UPDATE SET observed_at=excluded.observed_at")?;
+            for input in items {
+                let value = validate_input(input)?;
+                last_id = write.query_row(
+                    params![
+                        input.kind,
+                        value,
+                        input.verdict,
+                        input.reputation,
+                        input.confidence,
+                        serde_json::to_string(&input.tags)?,
+                        input.watchlist,
+                        now,
+                        now
+                    ],
+                    |r| r.get(0),
+                )?;
+                source.execute(params![last_id, input.source, now])?;
+                audit(
+                    &tx,
+                    "ioc_updated",
+                    "ioc",
+                    &last_id.to_string(),
+                    serde_json::json!({"verdict":input.verdict,"source":input.source}),
+                )?;
+            }
+        }
         tx.commit()?;
         self.invalidate()?;
-        self.ioc(id)
+        Ok(last_id)
     }
     pub fn ioc(&self, id: i64) -> Result<Ioc> {
         self.connect()?
@@ -368,6 +483,10 @@ impl Database {
     }
     pub fn query_iocs(&self, request: &IocQuery) -> Result<IocPage> {
         let page = limit(request.limit)?;
+        Self::validate_ioc_query(request)?;
+        self.ioc_page(request, page)
+    }
+    pub(super) fn validate_ioc_query(request: &IocQuery) -> Result<()> {
         if request.query.len() > 512
             || request.kind.as_ref().is_some_and(|v| v.len() > 32)
             || request.verdict.as_ref().is_some_and(|v| v.len() > 32)
@@ -375,8 +494,11 @@ impl Database {
         {
             return Err(CoreError::Validation("Invalid IOC filters".into()));
         }
+        Ok(())
+    }
+    fn ioc_page(&self, request: &IocQuery, page: u32) -> Result<IocPage> {
         let connection = self.connect()?;
-        let condition=" WHERE value LIKE ?1 AND (?2 IS NULL OR kind=?2) AND (?3 IS NULL OR verdict=?3) AND (?4 IS NULL OR watchlist=?4)";
+        let condition = IOC_FILTER;
         let search = format!("%{}%", request.query);
         let total: i64 = connection.query_row(
             &format!("SELECT COUNT(*) FROM iocs{condition}"),
@@ -421,18 +543,14 @@ impl Database {
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-        let mut stmt = connection.prepare(
-            "SELECT event_id FROM ioc_observations WHERE ioc_id=? ORDER BY event_id DESC LIMIT50"
-                .replace("LIMIT50", "LIMIT 50")
-                .as_str(),
-        )?;
-        let ids = stmt
-            .query_map([id], |r| r.get::<_, i64>(0))?
+        let mut stmt = connection.prepare(&format!(
+            "SELECT {} FROM ioc_observations o JOIN events e ON e.id=o.event_id
+             WHERE o.ioc_id=? ORDER BY o.event_id DESC LIMIT 50",
+            crate::db::SUMMARY_COLUMNS
+        ))?;
+        let events = stmt
+            .query_map([id], crate::db::event_row)?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-        let events = ids
-            .into_iter()
-            .map(|id| self.event_detail(id).map(|e| e.event))
-            .collect::<Result<Vec<_>>>()?;
         let mut stmt=connection.prepare(&format!("SELECT {ALERT_COLUMNS} FROM alerts a WHERE a.id IN(SELECT alert_id FROM alert_iocs WHERE ioc_id=?) ORDER BY a.id DESC LIMIT50").replace("LIMIT50","LIMIT 50"))?;
         let alerts = stmt
             .query_map([id], alert_row)?
@@ -475,38 +593,19 @@ impl Database {
     pub fn bulk_import_iocs(&self, items: &[IocInput]) -> Result<u64> {
         if items.len() > 1000 {
             return Err(CoreError::Validation(
-                "Bulk imports are limited to1000 indicators per batch".into(),
+                "Bulk imports are limited to 1,000 indicators per batch".into(),
             ));
         }
-        for input in items {
-            validate_input(input)?;
-        }
-        for input in items {
-            self.upsert_ioc(input)?;
-        }
+        self.apply_indicators(items)?;
         Ok(items.len() as u64)
     }
-    pub fn export_iocs_json(&self, request: &IocQuery) -> Result<String> {
-        let mut request = request.clone();
-        request.limit = 100;
-        request.cursor = None;
-        let mut items = Vec::new();
-        loop {
-            let page = self.query_iocs(&request)?;
-            items.extend(page.items);
-            if items.len() >= 10000 {
-                return Err(CoreError::Validation(
-                    "Narrow IOC export to fewer than10000 records".into(),
-                ));
-            }
-            match page.next_cursor {
-                Some(id) => request.cursor = Some(id),
-                None => break,
-            }
-        }
-        Ok(serde_json::to_string_pretty(&items)?)
-    }
     pub fn security_overview(&self, filter: &DashboardFilter) -> Result<SecurityOverview> {
+        self.overview(filter, true)
+    }
+    pub fn detection_overview(&self) -> Result<SecurityOverview> {
+        self.overview(&DashboardFilter::default(), false)
+    }
+    fn overview(&self, filter: &DashboardFilter, include_rules: bool) -> Result<SecurityOverview> {
         let connection = self.connect()?;
         let mut condition=" WHERE (?1 IS NULL OR e.timestamp>=?1) AND (?2 IS NULL OR e.timestamp<=?2) AND (?3 IS NULL OR e.source=?3)".to_owned();
         let mut values = vec![
@@ -571,7 +670,11 @@ impl Database {
             malicious_domains,
             active_investigations,
             recent_alerts,
-            rules: self.list_rules()?,
+            rules: if include_rules {
+                self.list_rules()?
+            } else {
+                Vec::new()
+            },
         })
     }
 }

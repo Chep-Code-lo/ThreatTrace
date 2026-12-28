@@ -124,6 +124,7 @@ pub struct IocInput {
     pub verdict: String,
     pub reputation: String,
     pub confidence: u32,
+    #[serde(deserialize_with = "super::exchange::read_tags")]
     pub tags: Vec<String>,
     pub watchlist: bool,
     pub source: String,
@@ -195,4 +196,33 @@ pub struct SecurityOverview {
     pub active_investigations: u64,
     pub recent_alerts: Vec<Alert>,
     pub rules: Vec<RuleRecord>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RulePage {
+    pub items: Vec<RuleRecord>,
+    pub next_cursor: Option<String>,
+}
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuleVersion {
+    pub definition: RuleDefinition,
+    pub created_at: i64,
+}
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VersionPage {
+    pub items: Vec<RuleVersion>,
+    pub next_cursor: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IocOverview {
+    pub total: u64,
+    pub watchlist: u64,
+    pub malicious: u64,
+    pub suspicious: u64,
+    pub needs_review: u64,
 }

@@ -1,4 +1,5 @@
 use super::*;
+mod evtx_tests;
 use crate::models::EventQuery;
 use std::{fs, time::Duration};
 

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-import-ioc-file"
+description = "Enables the import_ioc_file command without any pre-configured scope."
+commands.allow = ["import_ioc_file"]
+
+[[permission]]
+identifier = "deny-import-ioc-file"
+description = "Denies the import_ioc_file command without any pre-configured scope."
+commands.deny = ["import_ioc_file"]

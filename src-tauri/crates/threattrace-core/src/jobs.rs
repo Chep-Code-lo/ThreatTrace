@@ -11,7 +11,12 @@ use tokio_util::sync::CancellationToken;
 
 const RESULT_CHARS: usize = 4096;
 const JOB_LIMIT: usize = 100;
-type ActiveJobs = HashMap<String, (CancellationToken, Arc<Mutex<BackgroundJob>>)>;
+struct ActiveJob {
+    kind: String,
+    token: CancellationToken,
+    state: Arc<Mutex<BackgroundJob>>,
+}
+type ActiveJobs = HashMap<String, ActiveJob>;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -102,7 +107,7 @@ impl JobService {
             .lock()
             .map_err(|_| CoreError::Worker("Job registry unavailable".into()))?
             .get(id)
-            .map(|(_, job)| job.clone());
+            .map(|entry| entry.state.clone());
         if let Some(job) = live {
             return Ok(job
                 .lock()
@@ -124,14 +129,19 @@ impl JobService {
             .active
             .lock()
             .map_err(|_| CoreError::Worker("Job registry unavailable".into()))?;
-        for (_, state) in active.values() {
+        // Release the registry before acquiring job locks. A progress writer
+        // can be waiting for SQLite while another request needs to cancel.
+        let states: Vec<_> = active
+            .values()
+            .filter(|entry| kind.is_none_or(|k| k == entry.kind))
+            .map(|entry| entry.state.clone())
+            .collect();
+        drop(active);
+        for state in states {
             let mut live = state
                 .lock()
                 .map_err(|_| CoreError::Worker("Job state unavailable".into()))?
                 .clone();
-            if kind.is_some_and(|kind| kind != live.kind) {
-                continue;
-            }
             if let Some(value) = &mut live.result {
                 if let Some((end, _)) = value.char_indices().nth(RESULT_CHARS) {
                     value.truncate(end);
@@ -144,14 +154,26 @@ impl JobService {
         jobs.truncate(JOB_LIMIT);
         Ok(jobs)
     }
+    pub(crate) fn cancel_kind(&self, id: &str, kind: &str) -> Result<()> {
+        self.cancel_active(id, Some(kind))
+    }
     pub fn cancel(&self, id: &str) -> Result<()> {
-        self.active
+        self.cancel_active(id, None)
+    }
+    fn cancel_active(&self, id: &str, kind: Option<&str>) -> Result<()> {
+        let active = self
+            .active
             .lock()
-            .map_err(|_| CoreError::Worker("Job registry unavailable".into()))?
+            .map_err(|_| CoreError::Worker("Job registry unavailable".into()))?;
+        let entry = active
             .get(id)
-            .ok_or_else(|| CoreError::NotFound("No active job with this identifier".into()))?
-            .0
-            .cancel();
+            .filter(|job| kind.is_none_or(|k| k == job.kind))
+            .ok_or_else(|| {
+                CoreError::NotFound("No matching active job with this identifier".into())
+            })?;
+        let token = entry.token.clone();
+        drop(active);
+        token.cancel();
         Ok(())
     }
     pub async fn start<F>(
@@ -195,7 +217,14 @@ impl JobService {
         self.active
             .lock()
             .map_err(|_| CoreError::Worker("Job registry unavailable".into()))?
-            .insert(job.id.clone(), (token.clone(), shared.clone()));
+            .insert(
+                job.id.clone(),
+                ActiveJob {
+                    kind: job.kind.clone(),
+                    token: token.clone(),
+                    state: shared.clone(),
+                },
+            );
         let service = self.clone();
         let context = JobContext {
             db: self.db.clone(),
@@ -204,7 +233,6 @@ impl JobService {
         };
         let id = job.id.clone();
         tokio::spawn(async move {
-            let _permit = permit;
             let db = service.db.clone();
             let outcome = tokio::task::spawn_blocking(move || {
                 {
@@ -214,7 +242,10 @@ impl JobService {
                     running.status = "running".into();
                     db.save_job(&running)?;
                 }
-                let result = operation(context.clone());
+                // An unwinding operation drops its uncommitted transaction. Finish
+                // the persisted job and do not expose its panic payload to IPC.
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| operation(context)))
+                    .unwrap_or_else(|_|Err(CoreError::Worker("Background operation panicked".into())));
                 let mut final_job = shared
                     .lock()
                     .map_err(|_| CoreError::Worker("Job state unavailable".into()))?;
@@ -226,23 +257,33 @@ impl JobService {
                     }
                     Err(CoreError::Cancelled) => final_job.status = "cancelled".into(),
                     Err(error) => {
-                        tracing::error!(?error,job_id=%final_job.id,"Background operation failed");
+                        tracing::error!(category=error.category(),job_id=%final_job.id,"Background operation failed");
                         final_job.status = "failed".into();
                         final_job.error = Some(match error {
                             CoreError::Validation(message) => message,
+                            CoreError::Output(_) => "Could not write the destination. Check disk space and permissions.".into(),
                             _ => "Background operation failed; see local diagnostics".into(),
                         });
                     }
                 }
-                db.save_job(&final_job)
+                let saved = db.save_job(&final_job);
+                // A reader observing terminal state must be able to start the
+                // next job, even before the async registry cleanup runs.
+                drop(permit);
+                saved
             })
             .await;
             match outcome {
                 Ok(Ok(())) => {}
                 Ok(Err(error)) => {
-                    tracing::error!(?error, "Could not persist final background status")
+                    tracing::error!(
+                        category = error.category(),
+                        "Could not persist final background status"
+                    )
                 }
-                Err(error) => tracing::error!(%error,"Background worker join failed"),
+                Err(error) => {
+                    tracing::error!(panicked = error.is_panic(), "Background worker join failed")
+                }
             }
             match service.active.lock() {
                 Ok(mut active) => {
@@ -328,6 +369,54 @@ pub(crate) fn test_context(db: &Database) -> JobContext {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn cancellation_is_scoped_and_panics_finish_as_failures() -> Result<()> {
+        use tokio::time::{sleep, timeout, Duration};
+        let dir = tempfile::tempdir()?;
+        let db = Database::open(dir.path().join("state.db"))?;
+        let jobs = JobService::single_worker(db.clone());
+        let finish = |id: String| {
+            let db = db.clone();
+            async move {
+                timeout(Duration::from_secs(10), async {
+                    loop {
+                        let job = db.get_job(&id)?;
+                        if job.finished_at.is_some() {
+                            break Ok::<_, CoreError>(job);
+                        }
+                        sleep(Duration::from_millis(10)).await;
+                    }
+                })
+                .await
+                .expect("worker must terminate")
+            }
+        };
+        let job = jobs
+            .start("report", "test".into(), 0, |ctx| {
+                for _ in 0..500 {
+                    ctx.check()?;
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Ok(String::new())
+            })
+            .await?;
+        assert!(jobs.cancel_kind(&job.id, "feed").is_err());
+        jobs.cancel_kind(&job.id, "report")?;
+        assert_eq!(finish(job.id).await?.status, "cancelled");
+        let job = jobs
+            .start("report", "test".into(), 0, |_| {
+                panic!("fixture panic payload")
+            })
+            .await?;
+        let failed = finish(job.id).await?;
+        assert_eq!(failed.status, "failed");
+        assert!(!failed
+            .error
+            .expect("failure description")
+            .contains("payload"));
+        Ok(())
+    }
 
     #[test]
     fn list_bounds_unicode_results_without_losing_details() -> Result<()> {

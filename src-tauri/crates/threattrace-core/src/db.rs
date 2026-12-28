@@ -30,10 +30,14 @@ const MIGRATIONS: &[&str] = &[
     SECURITY_MIGRATION,
     CASES_MIGRATION,
     INTELLIGENCE_MIGRATION,
+    include_str!("../../../migrations/005_evtx.sql"),
+    include_str!("../../../migrations/006_analysis_indexes.sql"),
+    include_str!("../../../migrations/007_case_activity.sql"),
+    include_str!("../../../migrations/008_alert_cases.sql"),
 ];
 /// Latest supported persistent schema. Backups from newer releases are rejected.
 pub const SCHEMA_VERSION: u32 = MIGRATIONS.len() as u32;
-const SUMMARY_COLUMNS: &str = "e.id,e.timestamp,e.ingested_at,e.severity,e.source,e.event_type,e.host,e.user,e.source_ip,e.destination_ip,substr(e.message,1,4096),e.import_job_id";
+pub(crate) const SUMMARY_COLUMNS: &str = "e.id,e.timestamp,e.ingested_at,e.severity,e.source,e.event_type,e.host,e.user,e.source_ip,e.destination_ip,substr(e.message,1,4096),e.import_job_id";
 const PAGE_MAX: u32 = 100;
 type Cache = HashMap<String, (Instant, Dashboard)>;
 type HealthCache = Option<(Instant, bool, String, u32)>;
@@ -95,7 +99,7 @@ fn serialized<T: DeserializeOwned>(value: String, column: usize) -> rusqlite::Re
         rusqlite::Error::FromSqlConversionFailure(column, Type::Text, Box::new(error))
     })
 }
-fn event_row(row: &Row<'_>) -> rusqlite::Result<EventSummary> {
+pub(crate) fn event_row(row: &Row<'_>) -> rusqlite::Result<EventSummary> {
     Ok(EventSummary {
         id: row.get(0)?,
         timestamp: row.get(1)?,
@@ -126,11 +130,13 @@ fn job_row(row: &Row<'_>) -> rusqlite::Result<ImportJob> {
         started_at: row.get(10)?,
         finished_at: row.get(11)?,
         error: row.get(12)?,
+        source_sha256: row.get(13)?,
+        source_modified_at: row.get(14)?,
     })
 }
-const JOB_COLUMNS: &str = "id,name,format,status,processed,imported,duplicates,failed,bytes_read,total_bytes,started_at,finished_at,error";
+const JOB_COLUMNS: &str = "id,name,format,status,processed,imported,duplicates,failed,bytes_read,total_bytes,started_at,finished_at,error,source_sha256,source_modified_at";
 
-fn append_filters(
+pub(crate) fn append_filters(
     sql: &mut String,
     values: &mut Vec<Value>,
     from: Option<i64>,
@@ -206,6 +212,7 @@ impl Database {
         let now = Utc::now().timestamp_millis();
         transaction.execute("INSERT INTO audit_logs(timestamp,action,entity_type,entity_id,details) SELECT ?, 'job_interrupted', 'background_job', id, '{}' FROM background_jobs WHERE status IN ('pending','running')",[now])?;
         transaction.execute("UPDATE background_jobs SET status='failed',finished_at=?,error='Application stopped before the job completed. Committed artifacts are preserved.' WHERE status IN ('pending','running')",[now])?;
+        transaction.execute("UPDATE threat_feeds SET status='failed',error='Local import interrupted. Committed batches are retained.' WHERE kind IN ('local_csv','local_json','stix') AND status='running'",[])?;
         transaction.execute("UPDATE evidence_import_jobs SET status='failed',finished_at=?,error='Application stopped before the evidence import completed.' WHERE status IN ('pending','running')",[now])?;
         transaction.execute("INSERT INTO audit_logs(timestamp,action,entity_type,entity_id,details) SELECT ?, 'import_interrupted', 'import_job', id, '{}' FROM import_jobs WHERE status IN ('pending','running')",[now])?;
         transaction.execute("UPDATE import_jobs SET status='failed',finished_at=?,error='Application stopped before the import completed; committed batches are preserved.' WHERE status IN ('pending','running')",[now])?;
@@ -308,6 +315,14 @@ impl Database {
         if request.limit > PAGE_MAX {
             return Err(validation("Event pages are limited to 100 records"));
         }
+        self.event_page(request)
+    }
+
+    /// Single read snapshot for bounded report projections. IPC pages remain limited to 100.
+    pub(crate) fn event_page(&self, request: &EventQuery) -> Result<EventPage> {
+        if request.limit > 1000 {
+            return Err(validation("Event summary limit exceeded"));
+        }
         let limit = if request.limit == 0 {
             50
         } else {
@@ -367,6 +382,64 @@ impl Database {
         })
     }
 
+    /// Count a reanalysis scope once and freeze its high-water ID. Release
+    /// each read statement before scheduling writes so the WAL can checkpoint.
+    pub(crate) fn visit_analysis_ids(
+        &self,
+        request: &EventQuery,
+        context: &crate::jobs::JobContext,
+        mut visit: impl FnMut(&[i64]) -> Result<()>,
+    ) -> Result<()> {
+        let compiled = query::compile(&request.query)?;
+        let mut condition = format!(" WHERE ({})", compiled.sql);
+        let mut values = compiled.parameters;
+        append_filters(
+            &mut condition,
+            &mut values,
+            request.from,
+            request.to,
+            &request.severity,
+            request.source.as_deref(),
+        )?;
+        let mut conn = self.connect()?;
+        let cancel = context.cancellation.clone();
+        conn.progress_handler(5000, Some(move || cancel.is_cancelled()))?;
+        let scope = conn.query_row(
+            &format!("SELECT count(*),coalesce(max(e.id),0) FROM events e{condition}"),
+            params_from_iter(values.iter()),
+            |row| Ok((unsigned(row, 0)?, row.get::<_, i64>(1)?)),
+        );
+        context.check()?;
+        let (total, last) = scope?;
+        context.progress(0, total)?;
+        let mut page = conn.prepare(&format!(
+            "SELECT e.id FROM events e{condition} AND e.id<=? AND e.id>? ORDER BY e.id LIMIT 100"
+        ))?;
+        values.push(Value::Integer(last));
+        let mut cursor = 0;
+        let mut processed = 0;
+        while cursor < last {
+            context.check()?;
+            let after = Value::Integer(cursor);
+            let ids = page
+                .query_map(
+                    params_from_iter(values.iter().chain(std::iter::once(&after))),
+                    |r| r.get::<_, i64>(0),
+                )?
+                .collect::<rusqlite::Result<Vec<_>>>();
+            context.check()?;
+            let ids = ids?;
+            let Some(&next) = ids.last() else {
+                return Err(validation("Analysis scope changed while scanning."));
+            };
+            cursor = next;
+            visit(&ids)?;
+            processed += ids.len() as u64;
+            context.progress(processed, total)?;
+        }
+        context.check()
+    }
+
     /// Stream a consistent filtered export through one prepared statement.
     /// Cursor and UI page size are ignored; scopes larger than one million records are rejected.
     pub fn visit_events_for_export(
@@ -413,7 +486,26 @@ impl Database {
         Ok(total)
     }
 
-    /// Retrieve one bounded original record and its flexible attributes.
+    /// The interactive detail view can inspect exact EVTX bytes. Batch analysis
+    /// and report generation never pay for the hex expansion.
+    pub fn inspect_event(&self, id: i64) -> Result<EventDetail> {
+        let _guard = self.maintenance.read_recursive();
+        let mut detail = self.event_detail(id)?;
+        detail.evtx = self.connect()?.query_row(
+            "SELECT j.name,j.source_sha256,j.source_modified_at,CAST(o.file_offset AS TEXT),r.parser,hex(r.frame)
+             FROM evtx_records r JOIN evtx_occurrences o ON o.event_id=r.event_id
+             JOIN import_jobs j ON j.id=o.import_job_id
+             WHERE r.event_id=? AND o.import_job_id=? AND o.record_number=?",
+            params![id, detail.event.import_job_id, sql_integer(detail.record_number)?],
+            |row| Ok(EvtxProvenance {
+                source_name: row.get(0)?, source_sha256: row.get(1)?, source_modified_at: row.get(2)?,
+                file_offset: row.get(3)?, parser: row.get(4)?, frame_hex: row.get(5)?,
+            }),
+        ).optional()?;
+        Ok(detail)
+    }
+
+    /// Retrieve one bounded textual representation and its flexible attributes.
     pub fn event_detail(&self, id: i64) -> Result<EventDetail> {
         if id <= 0 {
             return Err(validation("Event ID must be positive"));
@@ -429,6 +521,7 @@ impl Database {
                 })?;
                 let event = event_row(row)?;
                 Ok(EventDetail {
+                    evtx: None,
                     event,
                     raw: row.get(12)?,
                     fields,
@@ -578,7 +671,7 @@ impl Database {
         }
         let mut connection = self.connect()?;
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        transaction.execute("INSERT INTO import_jobs(id,name,format,status,processed,imported,duplicates,failed,bytes_read,total_bytes,started_at,finished_at,error) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",params![job.id,job.name,job.format.as_str(),job.status.as_str(),sql_integer(job.processed)?,sql_integer(job.imported)?,sql_integer(job.duplicates)?,sql_integer(job.failed)?,sql_integer(job.bytes_read)?,sql_integer(job.total_bytes)?,job.started_at,job.finished_at,job.error])?;
+        transaction.execute("INSERT INTO import_jobs(id,name,format,status,processed,imported,duplicates,failed,bytes_read,total_bytes,started_at,finished_at,error,source_sha256,source_modified_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",params![job.id,job.name,job.format.as_str(),job.status.as_str(),sql_integer(job.processed)?,sql_integer(job.imported)?,sql_integer(job.duplicates)?,sql_integer(job.failed)?,sql_integer(job.bytes_read)?,sql_integer(job.total_bytes)?,job.started_at,job.finished_at,job.error,job.source_sha256,job.source_modified_at])?;
         transaction.execute("INSERT INTO audit_logs(timestamp,action,entity_type,entity_id,details) VALUES(?,'import_started','import_job',?,'{}')",params![Utc::now().timestamp_millis(),job.id])?;
         transaction.commit()?;
         self.invalidate()
@@ -601,7 +694,7 @@ impl Database {
             )
             .optional()?
             .ok_or_else(|| CoreError::NotFound("Import job does not exist".into()))?;
-        transaction.execute("UPDATE import_jobs SET status=?,processed=?,imported=?,duplicates=?,failed=?,bytes_read=?,finished_at=?,error=? WHERE id=?",params![job.status.as_str(),sql_integer(job.processed)?,sql_integer(job.imported)?,sql_integer(job.duplicates)?,sql_integer(job.failed)?,sql_integer(job.bytes_read)?,job.finished_at,job.error.as_deref().map(|value| value.chars().take(1024).collect::<String>()),job.id])?;
+        transaction.execute("UPDATE import_jobs SET status=?,processed=?,imported=?,duplicates=?,failed=?,bytes_read=?,finished_at=?,source_sha256=?,error=? WHERE id=?",params![job.status.as_str(),sql_integer(job.processed)?,sql_integer(job.imported)?,sql_integer(job.duplicates)?,sql_integer(job.failed)?,sql_integer(job.bytes_read)?,job.finished_at,job.source_sha256,job.error.as_deref().map(|value| value.chars().take(1024).collect::<String>()),job.id])?;
         if previous != job.status.as_str() {
             transaction.execute("INSERT INTO audit_logs(timestamp,action,entity_type,entity_id,details) VALUES(?,'import_status_changed','import_job',?,?)",params![Utc::now().timestamp_millis(),job.id,serde_json::json!({"status":job.status}).to_string()])?;
         }
@@ -617,6 +710,7 @@ impl Database {
         errors: &[ImportRecordError],
         bytes_read: u64,
         dedup: bool,
+        token: &tokio_util::sync::CancellationToken,
     ) -> Result<InsertOutcome> {
         if events.len().saturating_add(errors.len()) > 1000 || job.status != ImportStatus::Running {
             return Err(validation(
@@ -625,7 +719,10 @@ impl Database {
         }
         let mut connection = self.connect()?;
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let outcome = Self::write_events(&transaction, &job.id, events, dedup)?;
+        let outcome = Self::write_events(&transaction, &job.id, events, dedup, Some(token))?;
+        if token.is_cancelled() {
+            return Err(CoreError::Cancelled);
+        }
         Self::write_errors(&transaction, &job.id, errors)?;
         let mut updated = job.clone();
         updated.processed += (events.len() + errors.len()) as u64;
@@ -634,6 +731,9 @@ impl Database {
         updated.failed += errors.len() as u64;
         updated.bytes_read = bytes_read.min(job.total_bytes);
         Self::write_job(&transaction, &updated)?;
+        if token.is_cancelled() {
+            return Err(CoreError::Cancelled);
+        }
         transaction.commit()?;
         *job = updated;
         self.invalidate()?;
@@ -649,7 +749,7 @@ impl Database {
     ) -> Result<InsertOutcome> {
         let mut connection = self.connect()?;
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let outcome = Self::write_events(&transaction, job_id, events, dedup)?;
+        let outcome = Self::write_events(&transaction, job_id, events, dedup, None)?;
         transaction.commit()?;
         self.invalidate()?;
         Ok(outcome)
@@ -660,6 +760,7 @@ impl Database {
         job_id: &str,
         events: &[NewEvent],
         dedup: bool,
+        token: Option<&tokio_util::sync::CancellationToken>,
     ) -> Result<InsertOutcome> {
         if events.len() > 1000 {
             return Err(validation("Import batches are limited to 1000 records"));
@@ -695,15 +796,21 @@ impl Database {
         let now = Utc::now().timestamp_millis();
         {
             let mut duplicate_statement = transaction
-                .prepare_cached("SELECT EXISTS(SELECT 1 FROM events WHERE fingerprint=?)")?;
+                .prepare_cached("SELECT id FROM events WHERE fingerprint=? ORDER BY id LIMIT 1")?;
             let mut insert = transaction.prepare_cached("INSERT INTO events(timestamp,ingested_at,severity,source,event_type,host,user,source_ip,destination_ip,message,raw,fields,fingerprint,record_number,import_job_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")?;
             for event in events {
-                if dedup
-                    && duplicate_statement
-                        .query_row([&event.fingerprint], |row| row.get::<_, bool>(0))?
-                {
-                    outcome.duplicates += 1;
-                    continue;
+                if token.is_some_and(|t| t.is_cancelled()) {
+                    return Err(CoreError::Cancelled);
+                }
+                if dedup {
+                    let existing = duplicate_statement
+                        .query_row([&event.fingerprint], |row| row.get::<_, i64>(0))
+                        .optional()?;
+                    if let Some(id) = existing {
+                        Self::write_occurrence(transaction, job_id, event, id, false)?;
+                        outcome.duplicates += 1;
+                        continue;
+                    }
                 }
                 let fields = serde_json::to_string(&event.fields)?;
                 if fields.len() > 2 * 1024 * 1024 {
@@ -727,10 +834,30 @@ impl Database {
                     job_id
                 ])?;
                 outcome.inserted += 1;
-                outcome.inserted_ids.push(transaction.last_insert_rowid());
+                let id = transaction.last_insert_rowid();
+                Self::write_occurrence(transaction, job_id, event, id, true)?;
+                outcome.inserted_ids.push(id);
             }
         }
         Ok(outcome)
+    }
+
+    fn write_occurrence(
+        tx: &rusqlite::Transaction<'_>,
+        job_id: &str,
+        event: &NewEvent,
+        id: i64,
+        new: bool,
+    ) -> Result<()> {
+        if let Some(frame) = &event.evtx {
+            if new {
+                tx.prepare_cached("INSERT INTO evtx_records(event_id,frame,parser) VALUES(?,?,?)")?
+                    .execute(params![id, frame.bytes, crate::import::EVTX_PARSER])?;
+            }
+            tx.prepare_cached("INSERT INTO evtx_occurrences(import_job_id,record_number,event_id,file_offset) VALUES(?,?,?,?)")?
+                .execute(params![job_id, sql_integer(event.record_number)?, id, sql_integer(frame.file_offset)?])?;
+        }
+        Ok(())
     }
 
     pub fn record_import_errors(&self, job_id: &str, errors: &[ImportRecordError]) -> Result<()> {
@@ -861,6 +988,8 @@ mod tests {
     }
     fn job() -> ImportJob {
         ImportJob {
+            source_sha256: None,
+            source_modified_at: None,
             id: "job-1".into(),
             name: "sample.jsonl".into(),
             format: ImportFormat::Jsonl,
@@ -878,6 +1007,7 @@ mod tests {
     }
     fn event(number: u64) -> NewEvent {
         NewEvent {
+            evtx: None,
             timestamp: Some(1700000000000 + number as i64),
             severity: Severity::High,
             source: "sysmon".into(),
@@ -1181,7 +1311,14 @@ mod tests {
     fn failed_progress_update_rolls_back_only_the_current_import_batch() -> Result<()> {
         let (dir, db) = setup();
         let mut job = job();
-        let first = db.commit_import_batch(&mut job, &[event(1), event(1)], &[], 40, true)?;
+        let first = db.commit_import_batch(
+            &mut job,
+            &[event(1), event(1)],
+            &[],
+            40,
+            true,
+            &Default::default(),
+        )?;
         assert_eq!(first.inserted_ids.len(), 1);
         assert_eq!((job.processed, job.imported, job.duplicates), (2, 1, 1));
         db.connect()?.execute_batch(
@@ -1194,7 +1331,14 @@ mod tests {
             raw_excerpt: "{".into(),
         };
         assert!(db
-            .commit_import_batch(&mut job, &[event(3)], &[error], 85, true)
+            .commit_import_batch(
+                &mut job,
+                &[event(3)],
+                &[error],
+                85,
+                true,
+                &Default::default()
+            )
             .is_err());
         assert_eq!(
             (job.processed, job.imported, job.failed, job.bytes_read),

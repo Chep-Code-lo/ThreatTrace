@@ -10,6 +10,7 @@ export function useImportJobs() {
   const queued = useImportStore((state) => state.queue.length);
   const client = useQueryClient();
   const previous = useRef<string | null>(null);
+  const pendingEvtx = useRef(new Set<string>());
   const result = useQuery({
     queryKey: ["imports"],
     queryFn: api.importJobs,
@@ -25,9 +26,24 @@ export function useImportJobs() {
     if (previous.current !== null && previous.current !== signature) {
       void client.invalidateQueries({ queryKey: ["dashboard"] });
       void client.invalidateQueries({ queryKey: ["events"] });
+      if (
+        result.data.some(
+          (job) => pendingEvtx.current.has(job.id) && job.finishedAt !== null,
+        )
+      ) {
+        void client.invalidateQueries({ queryKey: ["event"] });
+      }
+      void client.invalidateQueries({ queryKey: ["detection"] });
+      void client.invalidateQueries({ queryKey: ["indicators"] });
+      void client.invalidateQueries({ queryKey: ["attack"] });
       void client.invalidateQueries({ queryKey: ["sources"] });
       void client.invalidateQueries({ queryKey: ["database"] });
     }
+    pendingEvtx.current = new Set(
+      result.data
+        .filter((job) => job.format === "evtx" && activeJob(job))
+        .map((job) => job.id),
+    );
     previous.current = signature;
   }, [result.data, client]);
   return result;

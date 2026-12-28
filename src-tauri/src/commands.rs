@@ -30,7 +30,7 @@ pub async fn query_events(
 #[tauri::command]
 pub async fn get_event(state: State<'_, DesktopService>, id: i64) -> IpcResult<EventDetail> {
     state
-        .blocking(move |db| db.event_detail(id))
+        .blocking(move |db| db.inspect_event(id))
         .await
         .map_err(Into::into)
 }
@@ -57,7 +57,7 @@ pub async fn select_import_files(
         .add_filter(
             "Security logs",
             &[
-                "json", "jsonl", "ndjson", "csv", "tsv", "log", "txt", "syslog", "xml",
+                "json", "jsonl", "ndjson", "csv", "tsv", "log", "txt", "syslog", "xml", "evtx",
             ],
         )
         .add_filter("All files", &["*"])

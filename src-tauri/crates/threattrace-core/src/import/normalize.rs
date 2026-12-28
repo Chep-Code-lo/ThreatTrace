@@ -67,6 +67,7 @@ pub(super) fn normalize(
     mapping: &FieldMapping,
     format: ImportFormat,
     parsed: Option<Value>,
+    frame: Option<crate::models::EvtxFrame>,
 ) -> Result<NewEvent> {
     let fields = match parsed {
         Some(parsed) => parsed,
@@ -74,7 +75,7 @@ pub(super) fn normalize(
             ImportFormat::Json | ImportFormat::Jsonl => serde_json::from_str(raw)?,
             ImportFormat::Syslog => parse_syslog(raw)?,
             ImportFormat::Text => json!({"message": raw}),
-            ImportFormat::Xml => {
+            ImportFormat::Xml | ImportFormat::Evtx => {
                 return Err(CoreError::Validation(
                     "XML event could not be decoded".into(),
                 ))
@@ -94,15 +95,34 @@ pub(super) fn normalize(
             "Event has more than 256 top-level fields".into(),
         ));
     }
-    let timestamp_value = lookup(object, &mapping.timestamp, TIMESTAMP)?;
+    let windows = format == ImportFormat::Evtx;
+    let timestamp_value = lookup(
+        object,
+        &mapping.timestamp,
+        if windows { &["TimeCreated"] } else { TIMESTAMP },
+    )?;
     let timestamp = timestamp_value
         .filter(|value| {
             !value.is_null() && !value.as_str().is_some_and(|text| text.trim().is_empty())
         })
         .map(parse_timestamp)
         .transpose()?;
+    if windows && mapping.severity.as_deref() == Some("Level") && !object.contains_key("Level") {
+        return Err(CoreError::Validation(
+            "Mapped field 'Level' is missing from this record".into(),
+        ));
+    }
     let severity = scalar(
-        lookup(object, &mapping.severity, SEVERITY)?,
+        if windows
+            && mapping
+                .severity
+                .as_deref()
+                .is_none_or(|name| name == "Level")
+        {
+            object.get("severity")
+        } else {
+            lookup(object, &mapping.severity, SEVERITY)?
+        },
         "severity",
         256,
     )?
@@ -112,11 +132,35 @@ pub(super) fn normalize(
     let get = |mapped: &Option<String>, aliases: &[&str], name: &str| {
         scalar(lookup(object, mapped, aliases)?, name, 256)
     };
-    let record_source =
-        get(&mapping.source, SOURCE, "source")?.unwrap_or_else(|| source.to_owned());
-    let event_type = get(&mapping.event_type, EVENT_TYPE, "event type")?;
-    let host = get(&mapping.host, HOST, "host")?;
-    let user = get(&mapping.user, USER, "user")?;
+    let record_source = get(
+        &mapping.source,
+        if windows {
+            &["Provider", "Channel"]
+        } else {
+            SOURCE
+        },
+        "source",
+    )?
+    .unwrap_or_else(|| source.to_owned());
+    let event_type = get(
+        &mapping.event_type,
+        if windows { &["EventID"] } else { EVENT_TYPE },
+        "event type",
+    )?;
+    let host = get(
+        &mapping.host,
+        if windows { &["Computer"] } else { HOST },
+        "host",
+    )?;
+    let user = get(
+        &mapping.user,
+        if windows {
+            &["Security.UserID", "TargetUserName", "UserName"]
+        } else {
+            USER
+        },
+        "user",
+    )?;
     let source_ip = get(&mapping.source_ip, SOURCE_IP, "source IP")?;
     let destination_ip = get(&mapping.destination_ip, DESTINATION_IP, "destination IP")?;
     for address in [&source_ip, &destination_ip].into_iter().flatten() {
@@ -132,14 +176,26 @@ pub(super) fn normalize(
         super::MAX_RECORD_BYTES,
     )?
     .unwrap_or_else(|| {
+        if windows {
+            return String::new();
+        }
         // A missing message stays visible through the raw record and field viewer.
         event_type
             .as_ref()
             .map(|kind| format!("Event {kind}"))
             .unwrap_or_else(|| "Structured event".to_owned())
     });
-    let fingerprint = format!("{:x}", Sha256::digest(raw.as_bytes()));
+    let fingerprint = match (windows, &frame) {
+        (true, Some(frame)) => super::evtx::fingerprint(frame, raw),
+        (false, None) => format!("{:x}", Sha256::digest(raw.as_bytes())),
+        _ => {
+            return Err(CoreError::Validation(
+                "Record format and binary frame disagree".into(),
+            ))
+        }
+    };
     Ok(NewEvent {
+        evtx: frame,
         timestamp,
         severity,
         source: record_source,
@@ -392,6 +448,7 @@ mod tests {
                 &FieldMapping::default(),
                 ImportFormat::Jsonl,
                 None,
+                None,
             )
         };
         let offset = normalize_raw(
@@ -430,13 +487,14 @@ mod tests {
             &FieldMapping::default(),
             ImportFormat::Syslog,
             None,
+            None,
         )
         .unwrap();
         assert_eq!(classic.timestamp, None);
         assert_eq!(classic.host.as_deref(), Some("host"));
         assert_eq!(classic.severity, Severity::Critical);
         assert_eq!(classic.message, "sshd: Failed login");
-        let modern = normalize(r#"<165>1 2025-01-01T00:00:00Z host app 42 login [meta key="escaped\]value"] Login failed"#, 1, "syslog", &FieldMapping::default(), ImportFormat::Syslog, None).unwrap();
+        let modern = normalize(r#"<165>1 2025-01-01T00:00:00Z host app 42 login [meta key="escaped\]value"] Login failed"#, 1, "syslog", &FieldMapping::default(), ImportFormat::Syslog, None, None).unwrap();
         assert_eq!(modern.message, "Login failed");
         assert!(modern.timestamp.is_some());
     }
@@ -455,6 +513,7 @@ mod tests {
             &mapping,
             ImportFormat::Json,
             None,
+            None,
         )
         .unwrap();
         assert_eq!(event.host.as_deref(), Some("workstation"));
@@ -464,6 +523,7 @@ mod tests {
             "file",
             &mapping,
             ImportFormat::Json,
+            None,
             None
         )
         .is_err());
@@ -473,6 +533,7 @@ mod tests {
             "file",
             &FieldMapping::default(),
             ImportFormat::Json,
+            None,
             None
         )
         .is_err());
@@ -482,6 +543,7 @@ mod tests {
             "file",
             &FieldMapping::default(),
             ImportFormat::Json,
+            None,
             None
         )
         .is_err());

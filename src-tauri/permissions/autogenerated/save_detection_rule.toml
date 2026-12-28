@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-save-detection-rule"
+description = "Enables the save_detection_rule command without any pre-configured scope."
+commands.allow = ["save_detection_rule"]
+
+[[permission]]
+identifier = "deny-save-detection-rule"
+description = "Denies the save_detection_rule command without any pre-configured scope."
+commands.deny = ["save_detection_rule"]

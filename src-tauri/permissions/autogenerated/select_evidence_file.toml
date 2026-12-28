@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-select-evidence-file"
+description = "Enables the select_evidence_file command without any pre-configured scope."
+commands.allow = ["select_evidence_file"]
+
+[[permission]]
+identifier = "deny-select-evidence-file"
+description = "Denies the select_evidence_file command without any pre-configured scope."
+commands.deny = ["select_evidence_file"]

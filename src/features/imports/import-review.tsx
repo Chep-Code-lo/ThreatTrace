@@ -145,6 +145,13 @@ export function ImportReview({
       ) : (
         preview.data && (
           <form onSubmit={form.handleSubmit(queue)}>
+            {preview.data.format === "evtx" && (
+              <p className="muted small">
+                Windows Event Log · Each accepted record keeps its original
+                binary frame and rendered XML. Keep the source file for shared
+                templates. Its SHA-256 is available after a full import.
+              </p>
+            )}
             {preview.data.errors.length > 0 && (
               <div className="inline-error" role="alert">
                 <strong>Preview record errors</strong>

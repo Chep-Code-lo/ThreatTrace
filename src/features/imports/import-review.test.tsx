@@ -139,41 +139,45 @@ describe("reviewed imports", () => {
       screen.queryByRole("button", { name: /Queue import/ }),
     ).not.toBeInTheDocument();
   });
-  it("previews a manually selected XML export and queues it with its format", async () => {
-    mocked.previewImport.mockImplementation(async (_id, options) => ({
-      format: options.format ?? "text",
-      fields: ["message"],
-      records: [
-        {
-          message: options.format === "xml" ? "Audit & review" : "Original log",
-        },
-      ],
-      errors: [],
-      mapping: emptyMapping,
-    }));
-    render(
-      <QueryClientProvider
-        client={
-          new QueryClient({ defaultOptions: { queries: { retry: false } } })
-        }
-      >
-        <ImportReview
-          file={{ id: "export-id", name: "events.log", size: 512 }}
-          onClose={() => {}}
-        />
-      </QueryClientProvider>,
-    );
-    const user = userEvent.setup();
-    await screen.findByText("Field mapping");
-    await user.selectOptions(screen.getByLabelText("File format"), "xml");
-    await screen.findByText(/Audit & review/);
-    expect(mocked.previewImport).toHaveBeenLastCalledWith(
-      "export-id",
-      expect.objectContaining({ format: "xml" }),
-    );
-    await user.click(screen.getByRole("button", { name: /Queue import/ }));
-    await waitFor(() =>
-      expect(useImportStore.getState().queue[0]?.options.format).toBe("xml"),
-    );
-  });
+  it.each(["xml", "evtx"] as const)(
+    "previews and queues explicit %s selections",
+    async (format) => {
+      mocked.previewImport.mockImplementation(async (_id, options) => ({
+        format: options.format ?? "text",
+        fields: ["message"],
+        records: [
+          {
+            message:
+              options.format === format ? "Audit & review" : "Original log",
+          },
+        ],
+        errors: [],
+        mapping: emptyMapping,
+      }));
+      render(
+        <QueryClientProvider
+          client={
+            new QueryClient({ defaultOptions: { queries: { retry: false } } })
+          }
+        >
+          <ImportReview
+            file={{ id: "export-id", name: "events.log", size: 512 }}
+            onClose={() => {}}
+          />
+        </QueryClientProvider>,
+      );
+      const user = userEvent.setup();
+      await screen.findByText("Field mapping");
+      await user.selectOptions(screen.getByLabelText("File format"), format);
+      await screen.findByText(/Audit & review/);
+      expect(mocked.previewImport).toHaveBeenLastCalledWith(
+        "export-id",
+        expect.objectContaining({ format }),
+      );
+      await user.click(screen.getByRole("button", { name: /Queue import/ }));
+      await waitFor(() =>
+        expect(useImportStore.getState().queue[0]?.options.format).toBe(format),
+      );
+    },
+  );
 });

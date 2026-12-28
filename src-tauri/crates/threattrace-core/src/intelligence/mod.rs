@@ -11,7 +11,7 @@ use crate::{
     CoreError, Database, Result,
 };
 use models::*;
-pub use reports::{build_report, render_report};
+pub use reports::{build_report, preview_report, render_report, validate_report};
 use std::path::PathBuf;
 #[derive(Clone)]
 pub struct IntelligenceService {
@@ -44,8 +44,69 @@ impl IntelligenceService {
         request: ReportRequest,
         path: PathBuf,
     ) -> Result<BackgroundJob> {
+        validate_report(&request)?;
+        if !path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case(request.format.extension()))
+        {
+            return Err(CoreError::Validation(
+                "Use the selected report format's file extension.".into(),
+            ));
+        }
         let db = self.db.clone();
-        self.jobs.start("report",request.title.clone(),0,move|context|{let document=build_report(&db,&request,&context)?;context.check()?;let bytes=render_report(&document,&request.format)?;context.check()?;let parent=path.parent().ok_or_else(||CoreError::Validation("Choose a report directory".into()))?;let mut file=tempfile::NamedTempFile::new_in(parent)?;std::io::Write::write_all(&mut file,&bytes)?;file.as_file().sync_all()?;context.check()?;file.persist(path).map_err(|e|CoreError::Io(e.error))?;db.record_platform_audit("report_exported","report",serde_json::json!({"kind":request.kind,"scope":request.scope,"analyst":request.analyst,"limitations":document.limitations}))?;Ok("Report generated with recorded scope, references and limitations.".into())}).await
+        self.jobs
+            .start("report", request.title.clone(), 0, move |context| {
+                reports::write_report(&db, &request, &path, &context)
+            })
+            .await
+    }
+    pub fn report_jobs(&self) -> Result<Vec<BackgroundJob>> {
+        self.jobs.list(Some("report"))
+    }
+    pub fn cancel_report(&self, id: &str) -> Result<()> {
+        self.jobs.cancel_kind(id, "report")
+    }
+    pub fn cancel_feed(&self, id: &str) -> Result<()> {
+        self.jobs.cancel_kind(id, "feed")
+    }
+    pub fn feed_jobs(&self) -> Result<Vec<BackgroundJob>> {
+        self.jobs.list(Some("feed"))
+    }
+    pub async fn import_feed(
+        &self,
+        path: PathBuf,
+        kind: String,
+        name: String,
+    ) -> Result<BackgroundJob> {
+        if !matches!(kind.as_str(), "local_csv" | "local_json" | "stix")
+            || name.trim().is_empty()
+            || name.len() > 128
+            || name.chars().any(char::is_control)
+        {
+            return Err(CoreError::Validation(
+                "Choose a local format and a source name up to 128 bytes.".into(),
+            ));
+        }
+        let db = self.db.clone();
+        self.jobs
+            .start("feed", name.clone(), 0, move |context| {
+                let feed = db.save_feed(
+                    None,
+                    &FeedInput {
+                        name,
+                        kind,
+                        enabled: false,
+                        endpoint: None,
+                        timeout_seconds: 10,
+                        cache_minutes: 60,
+                        sync_interval_minutes: 0,
+                    },
+                )?;
+                let result = feeds::sync_local(&db, &feed.id, &path, &context)?;
+                Ok(serde_json::to_string(&result)?)
+            })
+            .await
     }
     pub async fn sync_local(&self, id: String, path: PathBuf) -> Result<BackgroundJob> {
         let db = self.db.clone();

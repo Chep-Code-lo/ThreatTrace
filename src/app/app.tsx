@@ -17,6 +17,14 @@ import {
   Settings,
   Shield,
   ShieldCheck,
+  ScanSearch,
+  Fingerprint,
+  Network,
+  FolderSearch,
+  FileLock2,
+  Grid3X3,
+  Rss,
+  FileText,
 } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 import { api, desktopAvailable } from "../services/ipc";
@@ -29,10 +37,32 @@ const DashboardPage = lazy(
 );
 const EventsPage = lazy(() => import("../features/events/events-page"));
 const ImportsPage = lazy(() => import("../features/imports/imports-page"));
+const DetectionPage = lazy(
+  () => import("../features/detection/detection-page"),
+);
+const IndicatorsPage = lazy(
+  () => import("../features/indicators/indicators-page"),
+);
+const CorrelationPage = lazy(
+  () => import("../features/correlation/correlation-page"),
+);
+const CasesPage = lazy(() => import("../features/investigations/cases-page"));
+const EvidencePage = lazy(() => import("../features/evidence/evidence-page"));
+const AttackPage = lazy(() => import("../features/attack/attack-page"));
+const FeedsPage = lazy(() => import("../features/feeds/feeds-page"));
+const ReportsPage = lazy(() => import("../features/reports/reports-page"));
 const SettingsPage = lazy(() => import("../features/settings/settings-page"));
 const navigation = [
   { to: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
   { to: "/events", label: "Event Explorer", icon: Search },
+  { to: "/detection", label: "Detections", icon: ScanSearch },
+  { to: "/indicators", label: "IOC Intelligence", icon: Fingerprint },
+  { to: "/correlation", label: "Correlation", icon: Network },
+  { to: "/investigations", label: "Investigations", icon: FolderSearch },
+  { to: "/evidence", label: "Evidence", icon: FileLock2 },
+  { to: "/attack", label: "MITRE ATT&CK", icon: Grid3X3 },
+  { to: "/feeds", label: "Local feeds", icon: Rss },
+  { to: "/reports", label: "Reports", icon: FileText },
   { to: "/imports", label: "Import History", icon: FileInput },
   { to: "/settings", label: "Settings", icon: Settings },
 ];
@@ -155,6 +185,14 @@ export function App() {
         <Route index element={<Navigate to="/dashboard" replace />} />
         <Route path="dashboard" element={<DashboardPage />} />
         <Route path="events" element={<EventsPage />} />
+        <Route path="detection" element={<DetectionPage />} />
+        <Route path="indicators" element={<IndicatorsPage />} />
+        <Route path="correlation" element={<CorrelationPage />} />
+        <Route path="investigations" element={<CasesPage />} />
+        <Route path="evidence" element={<EvidencePage />} />
+        <Route path="attack" element={<AttackPage />} />
+        <Route path="reports" element={<ReportsPage />} />
+        <Route path="feeds" element={<FeedsPage />} />
         <Route path="imports" element={<ImportsPage />} />
         <Route path="settings" element={<SettingsPage />} />
         <Route path="*" element={<Navigate to="/dashboard" replace />} />

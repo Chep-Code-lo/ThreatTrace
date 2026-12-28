@@ -106,7 +106,7 @@ pub fn normalize_ioc(kind: &str, value: &str) -> Result<String> {
             {
                 return Err(invalid());
             }
-            Ok(value.replace("\\\\", "\\"))
+            Ok(value.to_owned())
         }
         _ => Err(invalid()),
     }
@@ -118,7 +118,8 @@ pub fn validate_input(input: &IocInput) -> Result<String> {
             "malicious" | "suspicious" | "benign" | "unknown" | "needs_review"
         )
         || input.reputation.len() > 1024
-        || input.source.is_empty()
+        || input.source.trim().is_empty()
+        || input.source.chars().any(char::is_control)
         || input.source.len() > 256
         || input.tags.len() > 32
         || input.tags.iter().any(|v| v.is_empty() || v.len() > 128)

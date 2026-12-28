@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-export-ioc-file"
+description = "Enables the export_ioc_file command without any pre-configured scope."
+commands.allow = ["export_ioc_file"]
+
+[[permission]]
+identifier = "deny-export-ioc-file"
+description = "Denies the export_ioc_file command without any pre-configured scope."
+commands.deny = ["export_ioc_file"]

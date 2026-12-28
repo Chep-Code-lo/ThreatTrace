@@ -1,0 +1,26 @@
+.case-workspace {
+  overflow-wrap: anywhere;
+}
+.case-row {
+  display: grid;
+  grid-template-columns: 160px minmax(80px, 15%) 1fr;
+  gap: 14px;
+  padding: 12px 0;
+  border-top: 1px solid #27374c;
+  align-items: center;
+  font-size: 13px;
+}
+.case-prose {
+  white-space: pre-wrap;
+  line-height: 1.6;
+  max-height: 250px;
+  overflow: auto;
+}
+@media (max-width: 1000px) {
+  .case-row {
+    grid-template-columns: 1fr 1fr;
+  }
+  .case-row > :last-child {
+    grid-column: 1/-1;
+  }
+}

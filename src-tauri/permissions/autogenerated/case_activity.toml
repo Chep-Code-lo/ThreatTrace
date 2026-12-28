@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-case-activity"
+description = "Enables the case_activity command without any pre-configured scope."
+commands.allow = ["case_activity"]
+
+[[permission]]
+identifier = "deny-case-activity"
+description = "Denies the case_activity command without any pre-configured scope."
+commands.deny = ["case_activity"]

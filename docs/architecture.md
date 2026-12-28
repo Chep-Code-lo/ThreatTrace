@@ -11,19 +11,59 @@ ThreatTrace is an offline-first Tauri 2 modular monolith. See [development statu
 
 ## Initial vertical slice
 
-The desktop imports local JSON arrays/objects, JSONL, CSV, TSV, Syslog, XML and text. It previews and maps fields, preserves unknown timestamps and retains raw records, source identifiers and record numbers. The writer commits each batch with its errors and counters, optionally deduplicating by SHA-256 fingerprint. Cursor-paged event lists omit raw content and flexible attributes. Details retrieve those separately. Dashboard aggregates come exclusively from SQLite and are cached briefly with invalidation on writes.
+The desktop imports local JSON arrays/objects, JSONL, CSV, TSV, Syslog, XML, native EVTX and text. It previews and maps fields, preserves unknown timestamps and retains raw records, source identifiers and record numbers. The writer commits each batch with its errors and counters, optionally deduplicating by SHA-256 fingerprint. Cursor-paged event lists omit raw content and flexible attributes. Details retrieve those separately. Dashboard aggregates come exclusively from SQLite and are cached briefly with invalidation on writes.
 
 Long-running imports have bounded concurrency, bounded channels, maximum record sizes and cooperative cancellation. Existing committed batches survive cancellation. Import history persists; interrupted jobs are recovered to a failed state on next startup. The source file is opened read-only and never changed.
 
 ## Security
 
-All logs are untrusted data. React renders them as text. Query input becomes an AST and parameterized SQL against an allowlist of typed fields. Dynamic sort directions and identifiers come only from enums. Native dialog selections become opaque, expiring handles; the IPC surface has no arbitrary read, write or shell command. The CSP permits only local assets and Tauri IPC, with no remote services. AI and external providers are absent from this MVP and will default to disabled.
+All logs are untrusted data. React renders them as text. Query input becomes an AST and parameterized SQL against an allowlist of typed fields. Dynamic sort directions and identifiers come only from enums. Native dialog selections become opaque, expiring handles; the IPC surface has no arbitrary read, write or shell command. The CSP permits only local assets and Tauri IPC, with no remote services. AI and remote providers remain disabled in the desktop build.
 
-Limits are enforced in Rust: bounded pages, query length/depth, record size, import batch size, concurrent imports, preview records, raw error excerpts and source-name lengths. Raw records are retained in SQLite; original files remain outside application-managed storage, so original-source integrity or chain of custody is not claimed yet.
+Limits are enforced in Rust: bounded pages, query length/depth, record size, import batch size, concurrent imports, preview records, raw error excerpts and source-name lengths. SQLite retains raw records. A completed EVTX read records the digest of the bytes read. Only evidence acquisition creates a managed copy and starts a custody history. Neither workflow establishes what happened to a file before selection.
 
 ## Data and time
 
 Times are UTC Unix milliseconds. Unknown event times remain null. Import time is separate. Severity describes the imported record, not a confirmed threat verdict. SHA-256 fingerprints establish deduplication identity only; they do not establish maliciousness. Source data is traceable through import job and record number.
+
+## Binary Windows logs
+
+The core owns the [EVTX reader](imports.md#binary-windows-event-logs), runs it on the import parser worker and passes one bounded record at a time to normalization. The untrusted binary file never enters the UTF-8 file reader. Only rendered XML is passed to the existing XML field decoder. No new Tauri command or permission is needed.
+
+Migration 005 adds optional source SHA-256 and modification time to import jobs, exact BLOB frames with parser version in `evtx_records` and per-import positions in `evtx_occurrences`. The occurrence table also records skipped duplicates. The writer commits these rows with the event, FTS update and job counters. Final success publishes the complete source digest. The existing `get_event` command loads a single frame as hexadecimal only for interactive inspection. Lists, search and automatic analysis omit the BLOB. Keep the original source for shared templates, name tables, chunk metadata and custody.
+
+## Detection and analysis
+
+The Detections route submits declarative data through ten main-window commands. Rust validates the rule tree, sizes and version sequence. Changing the enabled flag creates a new version. Alert detail resolves the exact version stored with the match. Review updates and audit records share a transaction. Rule JSON cannot execute scripts.
+
+Analysis reuses prepared statements for IOC observations, verdict lookups and alert links. Each transaction updates the execution count, match count and elapsed time once per rule for its committed events. A single reanalysis worker snapshots the current rule set and an upper event ID, then pages matching IDs. It checks cancellation during SQLite queries and within bounded transactions. Rules evaluate stored fields and locally recorded reputation. Repeating an analysis preserves existing review decisions and observation identities. Migration 006 covers indexed user and source IP time windows and event-to-IOC lookups. Broad time windows can still take significant CPU.
+
+## Local indicators
+
+Rust owns normalization and the transaction for manual assessments, bulk watchlist changes and JSON interchange. The host stages at most one parsed JSON document and requires its own expiring grant. Confirmation consumes the exact validated content. React receives a filename, opaque handle and row count. Export uses native destination validation and an adjacent temporary file with no-clobber publication. Detail queries project linked event summaries and defer raw data to Explorer.
+
+## Event correlation
+
+Correlation reuses the safe Explorer query compiler, a SQLite read snapshot and a single cancellable job worker. Selection takes at most 2,000 matching event IDs in the chosen ingestion order. A chronological projection excludes unknown times from matching and puts them last in the timeline. Equal timestamps use the stable ingestion ID as a tie-breaker. Windows compare unsigned timestamp differences, including extreme signed timestamps. Ordered sequences use up to 16 Explorer expressions within the selected scope. Process hypotheses require a known matching host and a prior matching PID within the window. PID reuse and tied timestamps limit causal interpretation.
+
+The worker keeps compact keys and IDs and limits rule and indicator associations to 40,000 per type. It reports partial results when limits cut off work. An existing background job stores the request, at most 100 groups of up to 100 IDs and the ordered timeline IDs. The job payload is capped at 2 MiB. The WebView receives a status without that payload, then at most 10 hypotheses and 25 event summaries per request. Clicking an event opens the existing Explorer detail. No event, alert or investigation is created by a correlation.
+
+## Investigation workspace
+
+Case lists page lightweight summaries by creation time and ID. Selecting a case reads a consistent snapshot of metadata, up to 100 recent links and 100 notes. A limited join supplies timeline and graph titles without fetching raw events or binary frames. Event rows use event time, evidence uses acquisition time and indicator and alert rows use attachment time. The full operation history uses an audit ID cursor with 50 rows per request and migration 007's entity index.
+
+Notes require an acting analyst. A bookmark or related-item shortcut preselects a type and ID. The analyst still chooses a case and explicitly submits the link. Link changes, audit history, and any evidence custody operation commit together. Duplicate links and missing removals are rejected before writing to either history. Detaching leaves the original record in place.
+
+## Managed evidence
+
+The Evidence route uses a separate single-use selection and the existing evidence worker. Source acquisition reads in 64 KiB increments, computes SHA-256 and checks size and modification time. The app publishes a UUID-named managed copy only after the metadata, initial custody and optional case association statements succeed. A failed transaction commit removes that copy. The source stays read-only. A failed verified-copy write records a separate custody entry and retains the prior verification result. A process or machine crash between filesystem publication and database commit can still leave an orphan. No filesystem transaction spans both stores.
+
+Inspection requires analyst attribution. Availability checks file type and size. Verification hashes the managed copy and stores its result and custody entry together. A missing or unreadable copy clears previous integrity status. Restoring a database also clears verification state. Reverify after restoring. Managed files are separate from the SQLite backup.
+
+A verified .bin export hashes the bytes during the copy and publishes only if size and SHA-256 match. A .json manifest streams the recorded custody history, including any failed verification. Both use adjacent temporary files and refuse an existing destination. Manifest export records its own publication after the file is saved. Custody describes operations performed through the app. It cannot establish protection against a user who controls the filesystem.
+
+## Offline ATT&CK
+
+The bundled Enterprise dataset supplies tactics, techniques and source metadata. The matrix projects compact labels and counts. Descriptions and reference text are fetched only for an inspected technique. Current and enabled rule counts come from the active registry. Observed alert counts join each alert to its historical rule version. A severity selection tests each population separately. Source and time constrain observed events. Case counts reflect direct links to the matching alerts. Aggregation uses SQLite with distinct IDs and the reverse case index from migration 008. A rule association is theoretical coverage. A match is an observation requiring review.
 
 ## Database maintenance
 
@@ -37,8 +77,20 @@ The final page copy takes an exclusive lock shared by all clones of the running 
 
 ## Evolution
 
-The portable detection engine consumes committed batches using local versioned rules. Investigation and evidence repositories persist relationships and custody events. ATT&CK data stays local and versioned. The desktop build leaves optional provider and AI adapters disabled. These later modules still need desktop integration and verification.
+The portable detection engine consumes committed batches using local versioned rules. Investigation and evidence repositories persist relationships and custody events. ATT&CK data stays local and versioned. The desktop build leaves optional provider and AI adapters disabled. The desktop exposes the offline modules through narrowly scoped commands. The optional adapters remain outside the desktop surface.
 
 ## Verification
 
 Rust unit and integration tests cover parsers, normalization, query safety, persistence, cancellation and deduplication. Frontend tests cover IPC errors and workflow states. A portable end-to-end core workflow uses labeled sample fixtures. Desktop compilation and launch are checked separately from browser builds. Performance targets remain unverified until measured on documented hardware and datasets.
+
+## Local feed jobs
+
+The host holds an expiring native selection for each feed independently of log, evidence and indicator grants. The intelligence service runs at most two background jobs across local feeds and reports. Each command cancels only jobs of its own kind. Feed imports validate data in Rust and persist progress, source history and bounded errors. Startup and restore mark interrupted feeds failed. Remote and AI adapters have no desktop commands or capabilities.
+
+## Reports
+
+Reports reuse the portable intelligence service and existing renderers. The desktop supplies a typed scope without a destination path. Rust validates the scope, analyst, record identifiers and limits. The main window receives text data for previews, never executable HTML. Preview requests have a 64 KiB serialized limit and show at most 25 rows per section, with explicit truncation notices. Evidence detail access records custody, including previews. Export reads current records again. The job table stores a completion message or error, never the report body.
+
+Event and alert summaries select up to 1,000 event projections in one read transaction. Alert selection looks up matching event IDs using the existing SQLite index and includes historical rule versions. IOC and evidence inventories use cursor pages. Case views reuse the bounded case detail and distinguish an incident summary, full case report and chronological timeline. The ATT&CK report separates current mappings from historical observations. Report text is limited to 8 MiB, output to 64 MiB and PDFs to 250 pages. Reports include the application version, UTC generation time, applied scope, local references and limitations. Source records remain authoritative. Separate sections may reflect concurrent changes.
+
+The native save dialog chooses a new destination outside application storage. A synchronized temporary file in that directory is published without overwriting existing files. Cancellation is cooperative between query and rendering operations and during output writes. HTML escapes untrusted values and disables loading external content. CSV protects all cells including metadata. JSON preserves structured sections. PDF uses the bundled font with limited glyph coverage. The existing streaming CSV exporter remains available for up to one million matching event rows, independently of the summary limit.

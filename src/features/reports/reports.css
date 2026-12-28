@@ -1,0 +1,56 @@
+.report-grid {
+  display: grid;
+  grid-template-columns: minmax(406px, 0.85fr) minmax(0, 1.3fr);
+  gap: 18px;
+  align-items: start;
+}
+.report-grid .detection-form {
+  min-width: 0;
+}
+.report-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+.report-grid .detection-scan :is(input, select) {
+  width: 100%;
+  min-width: 0;
+}
+.report-picker {
+  min-width: 0;
+  width: 100%;
+}
+.report-preview {
+  max-height: calc(100vh - 210px);
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+.report-row {
+  display: grid;
+  grid-template-columns: minmax(90px, 1fr) 2fr;
+  gap: 16px;
+  border-top: 1px solid #293950;
+  padding: 10px 0;
+  line-height: 1.5;
+  font-size: 13px;
+}
+.report-row span {
+  color: #a8bace;
+}
+.report-row div {
+  white-space: pre-wrap;
+}
+.report-row code {
+  display: block;
+  margin-top: 5px;
+  font-size: 11px;
+  color: #60c9f4;
+}
+@media (max-width: 1110px) {
+  .report-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .report-preview {
+    max-height: none;
+  }
+}

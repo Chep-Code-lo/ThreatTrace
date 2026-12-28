@@ -44,6 +44,25 @@ export function ImportErrors({
               <dt>Started</dt>
               <dd>{formatTime(job.startedAt)}</dd>
             </div>
+            {job.format === "evtx" && (
+              <>
+                <div>
+                  <dt>Source modified</dt>
+                  <dd>
+                    {job.sourceModifiedAt === null
+                      ? "Unavailable"
+                      : formatTime(job.sourceModifiedAt)}
+                  </dd>
+                </div>
+                <div>
+                  <dt>Source SHA-256</dt>
+                  <dd>
+                    {job.sourceSha256 ??
+                      "Unavailable until a full read completes"}
+                  </dd>
+                </div>
+              </>
+            )}
             <div>
               <dt>Imported</dt>
               <dd>{formatNumber(job.imported)}</dd>

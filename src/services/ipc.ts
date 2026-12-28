@@ -1,3 +1,55 @@
+import type {
+  Alert,
+  AlertDetail,
+  AlertPage,
+  AlertQuery,
+  AlertUpdate,
+  RuleDefinition,
+  RulePage,
+  VersionPage,
+  DetectionOverview,
+  AnalysisJob,
+} from "../types/detection";
+import type {
+  Ioc,
+  IocDetail,
+  IocQuery,
+  IocInput,
+  IocPage,
+  IocOverview,
+  IocPreview,
+} from "../types/indicators";
+import type {
+  CorrelationJob,
+  CorrelationPage,
+  CorrelationPageRequest,
+  CorrelationRequest,
+} from "../types/correlation";
+import type {
+  CaseQuery,
+  CasePage,
+  CaseDetail,
+  Investigation,
+  CaseInput,
+  ActivityPage,
+  NoteInput,
+  AnalystNote,
+  ArtifactLink,
+} from "../types/investigations";
+import type {
+  EvidenceInput,
+  EvidencePage,
+  EvidenceQuery,
+  EvidenceJob,
+  EvidenceInspection,
+} from "../types/evidence";
+import type { AttackMatrix, TechniqueDetail } from "../types/attack";
+import type {
+  ReportDocument,
+  ReportRequest,
+  ReportJob,
+} from "../types/reports";
+import type { FeedKind, Feed, FeedError, FeedJob } from "../types/feeds";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import type {
   Dashboard,
@@ -47,6 +99,85 @@ async function command<T>(
   }
 }
 export const api = {
+  previewReport: (request: ReportRequest) =>
+    command<ReportDocument>("preview_report", { request }),
+  exportReport: (request: ReportRequest) =>
+    command<ReportJob | null>("export_report", { request }),
+  reportJobs: () => command<ReportJob[]>("report_jobs"),
+  cancelReport: (jobId: string) =>
+    command<void>("cancel_report_job", { jobId }),
+  selectFeed: () => command<FileSelection | null>("select_feed_file"),
+  importFeed: (selectionId: string, kind: FeedKind, name: string) =>
+    command<FeedJob>("import_local_feed", { selectionId, kind, name }),
+  localFeeds: () => command<Feed[]>("local_feeds"),
+  feedErrors: (id: string) => command<FeedError[]>("local_feed_errors", { id }),
+  feedJobs: () => command<FeedJob[]>("feed_jobs"),
+  cancelFeed: (jobId: string) => command<void>("cancel_feed_job", { jobId }),
+  attackMatrix: (filter: DashboardFilter) =>
+    command<AttackMatrix>("attack_matrix", { filter }),
+  technique: (id: string, filter: DashboardFilter, cursor: number | null) =>
+    command<TechniqueDetail>("attack_technique", { id, filter, cursor }),
+  evidence: (request: EvidenceQuery) =>
+    command<EvidencePage>("query_evidence", { request }),
+  inspectEvidence: (id: string, actor: string) =>
+    command<EvidenceInspection>("inspect_evidence", { id, actor }),
+  selectEvidence: () => command<FileSelection | null>("select_evidence_file"),
+  acquireEvidence: (selectionId: string, request: EvidenceInput) =>
+    command<EvidenceJob>("acquire_evidence", { selectionId, request }),
+  verifyEvidence: (id: string, actor: string) =>
+    command<EvidenceJob>("verify_evidence", { id, actor }),
+  exportEvidence: (id: string, actor: string, manifest: boolean) =>
+    command<EvidenceJob | null>("export_evidence", { id, actor, manifest }),
+  evidenceJobs: () => command<EvidenceJob[]>("evidence_jobs"),
+  cancelEvidence: (jobId: string) =>
+    command<void>("cancel_evidence_job", { jobId }),
+  investigations: (request: CaseQuery) =>
+    command<CasePage>("query_investigations", { request }),
+  investigation: (id: string) =>
+    command<CaseDetail>("get_investigation", { id }),
+  saveInvestigation: (id: string | null, request: CaseInput) =>
+    command<Investigation>("save_investigation", { id, request }),
+  addNote: (request: NoteInput) =>
+    command<AnalystNote>("add_case_note", { request }),
+  linkArtifact: (request: ArtifactLink, remove: boolean) =>
+    command<void>("link_case_artifact", { request, remove }),
+  activity: (id: string, cursor: number | null) =>
+    command<ActivityPage>("case_activity", { id, cursor }),
+  startCorrelation: (request: CorrelationRequest) =>
+    command<CorrelationJob>("start_correlation", { request }),
+  correlationStatus: () => command<CorrelationJob | null>("correlation_status"),
+  cancelCorrelation: (jobId: string) =>
+    command<void>("cancel_correlation", { jobId }),
+  correlationPage: (request: CorrelationPageRequest) =>
+    command<CorrelationPage>("correlation_page", { ...request }),
+  iocOverview: () => command<IocOverview>("ioc_overview"),
+  iocs: (request: IocQuery) => command<IocPage>("query_iocs", { request }),
+  ioc: (id: number) => command<IocDetail>("get_ioc", { id }),
+  saveIoc: (request: IocInput) => command<Ioc>("save_ioc", { request }),
+  setWatchlist: (ids: number[], enabled: boolean) =>
+    command<number>("set_watchlist", { ids, enabled }),
+  selectIocFile: () => command<IocPreview | null>("select_ioc_file"),
+  importIocFile: (selectionId: string, confirmed: boolean) =>
+    command<number>("import_ioc_file", { selectionId, confirmed }),
+  exportIocFile: (request: IocQuery) =>
+    command<number | null>("export_ioc_file", { request }),
+  detectionOverview: () => command<DetectionOverview>("detection_overview"),
+  rules: (cursor: string | null) =>
+    command<RulePage>("query_rules", { cursor }),
+  ruleVersions: (id: string, cursor: number | null) =>
+    command<VersionPage>("rule_versions", { id, cursor }),
+  saveRule: (definition: string) =>
+    command<RuleDefinition>("save_detection_rule", { definition }),
+  alerts: (request: AlertQuery) =>
+    command<AlertPage>("query_alerts", { request }),
+  alert: (id: number) => command<AlertDetail>("get_alert", { id }),
+  reviewAlert: (request: AlertUpdate) =>
+    command<Alert>("review_alert", { request }),
+  startAnalysis: (request: EventQuery) =>
+    command<AnalysisJob>("start_analysis", { request }),
+  analysisStatus: () => command<AnalysisJob | null>("analysis_status"),
+  cancelAnalysis: (jobId: string) =>
+    command<void>("cancel_analysis", { jobId }),
   dashboard: (filter: DashboardFilter) =>
     command<Dashboard>("get_dashboard", { filter }),
   events: (request: EventQuery) =>

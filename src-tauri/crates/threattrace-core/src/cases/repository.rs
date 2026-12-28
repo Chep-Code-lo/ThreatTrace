@@ -74,7 +74,7 @@ fn cursor(value: Option<&str>) -> Result<(Option<i64>, Option<String>)> {
 fn page_limit(limit: u32) -> Result<u32> {
     if limit > 100 {
         return Err(CoreError::Validation(
-            "Pages contain at most100 records".into(),
+            "Pages contain at most 100 records".into(),
         ));
     }
     Ok(if limit == 0 { 50 } else { limit })
@@ -196,10 +196,37 @@ impl Database {
         self.invalidate()
     }
     pub fn query_investigations(&self, request: &InvestigationQuery) -> Result<InvestigationPage> {
+        self.case_page(request, COLUMNS, case_row)
+    }
+    pub fn case_summaries(
+        &self,
+        request: &InvestigationQuery,
+    ) -> Result<InvestigationPage<InvestigationSummary>> {
+        self.case_page(
+            request,
+            "id,title,severity,status,assigned_analyst,created_at,updated_at",
+            |row| {
+                Ok(InvestigationSummary {
+                    id: row.get(0)?,
+                    title: row.get(1)?,
+                    severity: decode(format!("\"{}\"", row.get::<_, String>(2)?), 2)?,
+                    status: decode(format!("\"{}\"", row.get::<_, String>(3)?), 3)?,
+                    assigned_analyst: row.get(4)?,
+                    updated_at: row.get(6)?,
+                })
+            },
+        )
+    }
+    fn case_page<T>(
+        &self,
+        request: &InvestigationQuery,
+        columns: &str,
+        read: impl Fn(&Row<'_>) -> rusqlite::Result<T>,
+    ) -> Result<InvestigationPage<T>> {
         let limit = page_limit(request.limit)?;
         if request.query.len() > 512 {
             return Err(CoreError::Validation(
-                "Investigation search is limited to512 bytes".into(),
+                "Investigation search is limited to 512 bytes".into(),
             ));
         }
         let (time, id) = cursor(request.cursor.as_deref())?;
@@ -213,22 +240,30 @@ impl Database {
             params![search, status, severity],
             |r| r.get(0),
         )?;
-        let mut stmt=connection.prepare(&format!("SELECT {COLUMNS} FROM investigations{condition} AND (?4 IS NULL OR created_at<?4 OR (created_at=?4 AND id<?5)) ORDER BY created_at DESC,id DESC LIMIT ?6"))?;
+        let mut stmt=connection.prepare(&format!("SELECT {columns} FROM investigations{condition} AND (?4 IS NULL OR created_at<?4 OR (created_at=?4 AND id<?5)) ORDER BY created_at DESC,id DESC LIMIT ?6"))?;
         let mut items = stmt
             .query_map(
                 params![search, status, severity, time, id, limit + 1],
-                case_row,
+                |r| {
+                    Ok((
+                        read(r)?,
+                        r.get::<_, i64>("created_at")?,
+                        r.get::<_, String>("id")?,
+                    ))
+                },
             )?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         let more = items.len() > limit as usize;
         items.truncate(limit as usize);
         Ok(InvestigationPage {
             next_cursor: if more {
-                items.last().map(|v| format!("{}:{}", v.created_at, v.id))
+                items
+                    .last()
+                    .map(|(_, created, id)| format!("{created}:{id}"))
             } else {
                 None
             },
-            items,
+            items: items.into_iter().map(|(item, _, _)| item).collect(),
             total: total.max(0) as u64,
         })
     }
@@ -240,7 +275,7 @@ impl Database {
             || input.text.len() > 8192
         {
             return Err(CoreError::Validation(
-                "Notes require an analyst and1–8192 bytes of text".into(),
+                "Notes require an analyst and 1–8192 bytes of text".into(),
             ));
         }
         let note = AnalystNote {
@@ -253,6 +288,10 @@ impl Database {
         let mut connection = self.connect()?;
         let tx = connection.transaction()?;
         tx.execute("INSERT INTO investigation_notes(id,investigation_id,analyst,text,created_at) VALUES(?,?,?,?,?)",params![note.id,note.investigation_id,note.analyst,note.text,note.created_at])?;
+        tx.execute(
+            "UPDATE investigations SET updated_at=? WHERE id=?",
+            params![note.created_at, note.investigation_id],
+        )?;
         audit(
             &tx,
             "analyst_note_added",
@@ -276,6 +315,12 @@ impl Database {
             ArtifactKind::Alert => ("investigation_alerts", "alert_id"),
             ArtifactKind::Evidence => ("investigation_evidence", "evidence_id"),
         };
+        if link.kind == ArtifactKind::Evidence && uuid::Uuid::parse_str(&link.artifact_id).is_err()
+        {
+            return Err(CoreError::Validation(
+                "Use the evidence ID from the inventory.".into(),
+            ));
+        }
         if link.kind != ArtifactKind::Evidence
             && link
                 .artifact_id
@@ -290,14 +335,28 @@ impl Database {
         let now = chrono::Utc::now().timestamp_millis();
         let mut connection = self.connect()?;
         let tx = connection.transaction()?;
-        if remove {
+        let changed = if remove {
             tx.execute(
                 &format!("DELETE FROM {table} WHERE investigation_id=? AND {column}=?"),
                 params![link.investigation_id, link.artifact_id],
-            )?;
+            )?
         } else {
-            tx.execute(&format!("INSERT OR IGNORE INTO {table}(investigation_id,{column},attached_at) VALUES(?,?,?)"),params![link.investigation_id,link.artifact_id,now])?;
+            tx.execute(&format!("INSERT OR IGNORE INTO {table}(investigation_id,{column},attached_at) VALUES(?,?,?)"),params![link.investigation_id,link.artifact_id,now])?
+        };
+        if changed == 0 {
+            return Err(CoreError::Validation(
+                if remove {
+                    "This item is no longer linked."
+                } else {
+                    "This item is already linked."
+                }
+                .into(),
+            ));
         }
+        tx.execute(
+            "UPDATE investigations SET updated_at=? WHERE id=?",
+            params![now, link.investigation_id],
+        )?;
         audit(
             &tx,
             if remove {
@@ -316,27 +375,51 @@ impl Database {
         self.invalidate()
     }
     pub fn investigation_detail(&self, id: &str) -> Result<InvestigationDetail> {
-        let investigation = self.investigation(id)?;
         let connection = self.connect()?;
-        let union="SELECT 'event' AS kind,CAST(event_id AS TEXT) AS artifact_id,attached_at FROM investigation_events WHERE investigation_id=?1 UNION ALL SELECT 'ioc',CAST(ioc_id AS TEXT),attached_at FROM investigation_iocs WHERE investigation_id=?1 UNION ALL SELECT 'alert',CAST(alert_id AS TEXT),attached_at FROM investigation_alerts WHERE investigation_id=?1 UNION ALL SELECT 'evidence',evidence_id,attached_at FROM investigation_evidence WHERE investigation_id=?1";
+        let connection = connection.unchecked_transaction()?;
+        let investigation = connection
+            .query_row(
+                &format!("SELECT {COLUMNS} FROM investigations WHERE id=?"),
+                [id],
+                case_row,
+            )
+            .optional()?
+            .ok_or_else(|| CoreError::NotFound("Investigation does not exist".into()))?;
+        let union="SELECT 'event' AS kind,CAST(event_id AS TEXT) AS artifact_id,attached_at FROM investigation_events WHERE investigation_id=?1
+           UNION ALL SELECT 'ioc',CAST(ioc_id AS TEXT),attached_at FROM investigation_iocs WHERE investigation_id=?1
+           UNION ALL SELECT 'alert',CAST(alert_id AS TEXT),attached_at FROM investigation_alerts WHERE investigation_id=?1
+           UNION ALL SELECT 'evidence',evidence_id,attached_at FROM investigation_evidence WHERE investigation_id=?1";
         let artifacts_total: i64 =
             connection.query_row(&format!("SELECT COUNT(*) FROM ({union})"), [id], |r| {
                 r.get(0)
             })?;
-        let mut stmt = connection.prepare(
-            &format!("{union} ORDER BY attached_at DESC,artifact_id LIMIT100")
-                .replace("LIMIT100", "LIMIT 100"),
-        )?;
-        let artifacts = stmt
+        // Bound the link set before joining and never read raw event content into the case.
+        let mut stmt=connection.prepare(&format!("WITH links AS ({union} ORDER BY attached_at DESC,kind,artifact_id LIMIT 100)
+            SELECT l.kind,l.artifact_id,l.attached_at,
+             CASE l.kind WHEN 'event' THEN substr(e.message,1,128) WHEN 'ioc' THEN substr(i.value,1,256)
+               WHEN 'alert' THEN a.title ELSE v.original_filename END,
+             CASE l.kind WHEN 'event' THEN e.timestamp WHEN 'evidence' THEN v.imported_at ELSE l.attached_at END
+            FROM links l
+            LEFT JOIN events e ON l.kind='event' AND e.id=l.artifact_id
+            LEFT JOIN iocs i ON l.kind='ioc' AND i.id=l.artifact_id
+            LEFT JOIN alerts a ON l.kind='alert' AND a.id=l.artifact_id
+            LEFT JOIN evidence v ON l.kind='evidence' AND v.id=l.artifact_id
+            ORDER BY l.attached_at DESC,l.kind,l.artifact_id"))?;
+        let projected = stmt
             .query_map([id], |r| {
                 let kind: String = r.get(0)?;
-                Ok(ArtifactReference {
-                    kind: decode(format!("\"{kind}\""), 0)?,
-                    id: r.get(1)?,
-                    attached_at: r.get(2)?,
-                })
+                Ok((
+                    ArtifactReference {
+                        kind: decode(format!("\"{kind}\""), 0)?,
+                        id: r.get(1)?,
+                        attached_at: r.get(2)?,
+                    },
+                    r.get::<_, String>(3)?,
+                    r.get::<_, Option<i64>>(4)?,
+                ))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut artifacts = Vec::with_capacity(projected.len());
         let notes_total: i64 = connection.query_row(
             "SELECT COUNT(*) FROM investigation_notes WHERE investigation_id=?",
             [id],
@@ -370,43 +453,9 @@ impl Database {
             edges: vec![],
             truncated: artifacts_total > 100,
         };
-        for artifact in &artifacts {
+        for (artifact, title, timestamp) in projected {
             let kind = artifact.kind.as_str();
             let node_id = format!("{kind}:{}", artifact.id);
-            let mut title = format!("{kind} {}", artifact.id);
-            let mut timestamp = Some(artifact.attached_at);
-            if artifact.kind == ArtifactKind::Event {
-                let event = self.event_detail(
-                    artifact
-                        .id
-                        .parse()
-                        .map_err(|_| CoreError::Validation("Invalid stored event ID".into()))?,
-                )?;
-                title = event.event.message.chars().take(128).collect();
-                timestamp = event.event.timestamp;
-            } else if artifact.kind == ArtifactKind::Ioc {
-                title = self
-                    .ioc(
-                        artifact
-                            .id
-                            .parse()
-                            .map_err(|_| CoreError::Validation("Invalid stored IOC ID".into()))?,
-                    )?
-                    .value;
-            } else if artifact.kind == ArtifactKind::Alert {
-                title = self
-                    .alert(
-                        artifact
-                            .id
-                            .parse()
-                            .map_err(|_| CoreError::Validation("Invalid stored alert ID".into()))?,
-                    )?
-                    .title;
-            } else if artifact.kind == ArtifactKind::Evidence {
-                let evidence = self.evidence_record(&artifact.id)?;
-                title = evidence.original_filename;
-                timestamp = Some(evidence.imported_at);
-            }
             timeline.push(TimelineEntry {
                 id: node_id.clone(),
                 timestamp,
@@ -425,6 +474,7 @@ impl Database {
                 target: node_id,
                 relationship: "attached evidence or observation".into(),
             });
+            artifacts.push(artifact);
         }
         for note in &notes {
             timeline.push(TimelineEntry {
@@ -435,7 +485,7 @@ impl Database {
                 reference_id: note.id.clone(),
             });
         }
-        timeline.sort_by_key(|v| v.timestamp);
+        timeline.sort_by_key(|v| (v.timestamp.is_none(), v.timestamp));
         Ok(InvestigationDetail {
             investigation,
             artifacts,
@@ -446,6 +496,43 @@ impl Database {
             notes_total: notes_total.max(0) as u64,
         })
     }
+    pub fn case_activity(&self, id: &str, cursor: Option<i64>) -> Result<ActivityPage> {
+        if uuid::Uuid::parse_str(id).is_err() || cursor.is_some_and(|v| v <= 0) {
+            return Err(CoreError::Validation(
+                "Invalid case activity cursor or ID.".into(),
+            ));
+        }
+        let connection = self.connect()?;
+        let mut stmt=connection.prepare("SELECT id,timestamp,action,
+            coalesce(json_extract(details,'$.actor'),json_extract(details,'$.analyst')),
+            json_extract(details,'$.status'),json_extract(details,'$.artifactId'),json_extract(details,'$.kind')
+            FROM audit_logs WHERE entity_type='investigation' AND entity_id=?1 AND id < coalesce(?2,9223372036854775807)
+            ORDER BY id DESC LIMIT 51")?;
+        let mut items = stmt
+            .query_map(params![id, cursor], |r| {
+                Ok(CaseActivity {
+                    id: r.get(0)?,
+                    timestamp: r.get(1)?,
+                    action: r.get(2)?,
+                    actor: r.get(3)?,
+                    status: r.get(4)?,
+                    artifact_id: r.get(5)?,
+                    kind: r.get(6)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let more = items.len() > 50;
+        items.truncate(50);
+        Ok(ActivityPage {
+            next_cursor: if more {
+                items.last().map(|a| a.id)
+            } else {
+                None
+            },
+            items,
+        })
+    }
+
     pub fn evidence_record(&self, id: &str) -> Result<Evidence> {
         self.connect()?
             .query_row(
@@ -460,7 +547,7 @@ impl Database {
         let limit = page_limit(request.limit)?;
         if request.query.len() > 512 {
             return Err(CoreError::Validation(
-                "Evidence search is limited to512 bytes".into(),
+                "Evidence search is limited to 512 bytes".into(),
             ));
         }
         let (time, id) = cursor(request.cursor.as_deref())?;
@@ -489,7 +576,7 @@ impl Database {
     }
     pub fn evidence_detail(&self, id: &str, actor: &str) -> Result<EvidenceDetail> {
         let evidence = self.evidence_record(id)?;
-        if actor.is_empty() || actor.len() > 256 {
+        if actor.trim().is_empty() || actor.len() > 256 {
             return Err(CoreError::Validation(
                 "Evidence access requires an analyst".into(),
             ));
@@ -527,18 +614,27 @@ impl Database {
         if actor.trim().is_empty() || actor.len() > 256 {
             return Err(CoreError::Validation("Custody requires an analyst".into()));
         }
-        let now = chrono::Utc::now().timestamp_millis();
         let mut connection = self.connect()?;
         let tx = connection.transaction()?;
+        Self::record_custody(&tx, id, actor, operation, data)?;
+        tx.commit()?;
+        Ok(())
+    }
+    pub(super) fn record_custody(
+        tx: &rusqlite::Transaction<'_>,
+        id: &str,
+        actor: &str,
+        operation: &str,
+        data: serde_json::Value,
+    ) -> Result<()> {
+        let now = chrono::Utc::now().timestamp_millis();
         tx.execute("INSERT INTO evidence_custody(id,evidence_id,timestamp,actor,operation,details) VALUES(?,?,?,?,?,?)",params![uuid::Uuid::new_v4().to_string(),id,now,actor,operation,data.to_string()])?;
         audit(
-            &tx,
+            tx,
             operation,
             "evidence",
             id,
             serde_json::json!({"actor":actor,"details":data}),
-        )?;
-        tx.commit()?;
-        Ok(())
+        )
     }
 }

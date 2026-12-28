@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-query-evidence"
+description = "Enables the query_evidence command without any pre-configured scope."
+commands.allow = ["query_evidence"]
+
+[[permission]]
+identifier = "deny-query-evidence"
+description = "Denies the query_evidence command without any pre-configured scope."
+commands.deny = ["query_evidence"]

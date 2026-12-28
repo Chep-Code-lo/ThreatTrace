@@ -23,6 +23,7 @@ url = "2"
 parking_lot = { version = "0.12", features = ["arc_lock"] }
 printpdf = { version = "0.14", default-features = false }
 quick-xml = "0.42"
+evtx = { version = "=0.18.0", default-features = false }
 
 [features]
 default = []

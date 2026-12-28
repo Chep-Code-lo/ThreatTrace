@@ -19,20 +19,20 @@ fn invalid(message: &str) -> CoreError {
 
 // Bound the bytes *before* quick-xml can accumulate a token. Keep the original
 // bytes consumed for this event, including comments, entities and whitespace.
-struct Capture<'a> {
-    input: BufReader<File>,
+struct Capture<'a, R> {
+    input: BufReader<R>,
     raw: Vec<u8>,
     token: &'a CancellationToken,
 }
 
-impl Read for Capture<'_> {
+impl<R: Read> Read for Capture<'_, R> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         let n = self.fill_buf()?.read(buf)?;
         self.consume(n);
         Ok(n)
     }
 }
-impl BufRead for Capture<'_> {
+impl<R: Read> BufRead for Capture<'_, R> {
     fn fill_buf(&mut self) -> io::Result<&[u8]> {
         if self.token.is_cancelled() {
             return Err(io::Error::other("Import cancelled"));
@@ -55,6 +55,7 @@ struct Record {
     fields: Map<String, Value>,
     stack: Vec<(String, String)>,
     elements: usize,
+    binary: bool,
     error: Option<String>,
 }
 
@@ -108,6 +109,7 @@ impl Record {
                 }
                 ("Provider", "Name") => "Provider".into(),
                 ("TimeCreated", "SystemTime") => "TimeCreated".into(),
+                ("Security", "UserID") if self.binary => "Security.UserID".into(),
                 ("Security", "UserID") => "UserName".into(),
                 _ if self.stack.is_empty() => attr.to_owned(),
                 _ => format!("{name}.{attr}"),
@@ -115,6 +117,34 @@ impl Record {
             self.field(field, value)?;
         }
         if !envelope {
+            // Payload names are untrusted. They must not overwrite Windows
+            // system fields or change the interpretation of the record header.
+            if self.binary
+                && self.stack.len() >= 2
+                && self.stack[1].0 != "System"
+                && (matches!(
+                    key.to_ascii_lowercase().as_str(),
+                    "severity"
+                        | "level"
+                        | "timecreated"
+                        | "eventid"
+                        | "eventrecordid"
+                        | "provider"
+                        | "computer"
+                        | "channel"
+                        | "task"
+                        | "opcode"
+                        | "keywords"
+                        | "security.userid"
+                        | "execution.processid"
+                        | "execution.threadid"
+                        | "correlation.activityid"
+                        | "correlation.relatedactivityid"
+                        | "provider.guid"
+                ) || key.starts_with("Evtx."))
+            {
+                key = format!("Payload.{key}");
+            }
             self.stack.push((key, String::new()));
             self.elements += 1;
         }
@@ -145,6 +175,13 @@ impl Record {
                 "1" => "critical",
                 "2" => "high",
                 "3" => "medium",
+                _ if self.binary => {
+                    self.field(
+                        "Evtx.LevelNote".into(),
+                        "Unknown Windows level, grouped under info".into(),
+                    )?;
+                    "info"
+                }
                 _ => {
                     self.error = Some("Unrecognized Windows event level.".into());
                     return Ok(());
@@ -169,6 +206,39 @@ pub(super) fn walk_xml(
     token: &CancellationToken,
     emit: &mut impl FnMut(RawRecord) -> Result<bool>,
 ) -> Result<u64> {
+    read_document(input, offset, token, false, emit)
+}
+
+// Only the library's UTF-8 rendering enters this decoder. Binary input is
+// always handled by the separate EVTX reader.
+pub(super) fn rendered_fields(xml: &str, token: &CancellationToken) -> Result<Value> {
+    let mut decoded = None;
+    read_document(
+        BufReader::new(xml.as_bytes()),
+        0,
+        token,
+        true,
+        &mut |record| {
+            if let Some(message) = record.error {
+                return Err(invalid(&message));
+            }
+            if decoded.is_some() {
+                return Err(invalid(MALFORMED));
+            }
+            decoded = record.fields;
+            Ok(true)
+        },
+    )?;
+    decoded.ok_or_else(|| invalid(MALFORMED))
+}
+
+fn read_document<R: Read>(
+    input: BufReader<R>,
+    offset: u64,
+    token: &CancellationToken,
+    binary: bool,
+    emit: &mut impl FnMut(RawRecord) -> Result<bool>,
+) -> Result<u64> {
     let mut reader = Reader::from_reader(Capture {
         input,
         raw: Vec::new(),
@@ -177,7 +247,10 @@ pub(super) fn walk_xml(
     reader.config_mut().expand_empty_elements = true;
     reader.config_mut().check_comments = true;
     let mut buf = Vec::new();
-    let mut record = Record::default();
+    let mut record = Record {
+        binary,
+        ..Default::default()
+    };
     let mut container = false;
     let mut finished = false;
     let mut number = 0;
@@ -219,7 +292,11 @@ pub(super) fn walk_xml(
             Event::Start(tag) if !finished => {
                 let local = tag.local_name();
                 let name = local.as_ref();
-                if record.stack.is_empty() && !container && name.eq_ignore_ascii_case("events") {
+                if !binary
+                    && record.stack.is_empty()
+                    && !container
+                    && name.eq_ignore_ascii_case("events")
+                {
                     container = true;
                     record.start(&tag, true)?;
                 } else {
@@ -243,6 +320,7 @@ pub(super) fn walk_xml(
                             .then(|| "XML event contains no fields.".to_owned())
                     });
                     if !emit(RawRecord {
+                        evtx: None,
                         record_number: number,
                         bytes_read,
                         raw,

@@ -1,0 +1,5 @@
+kind,value,verdict,confidence
+domain,Demo.Example.Test,malicious,80
+ipv4,198.51.100.22,suspicious,67
+ipv4,198.51.100.22,suspicious,67
+ipv4,invalid-address,unknown,0

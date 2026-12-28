@@ -23,6 +23,7 @@ jobs:
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
+      - run: node scripts/verify-ipc.mjs
       - run: npm run format:check
       - run: npm run lint
       - run: npm test

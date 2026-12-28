@@ -128,7 +128,7 @@ fn validate_snapshot(db: &mut Connection, context: &JobContext) -> Result<()> {
     context.check()?;
     result.map_err(|err| match err {
         CoreError::Database(error) => {
-            tracing::warn!(?error, "Snapshot failed validation");
+            tracing::warn!(code=?error.sqlite_error_code(), "Snapshot failed validation");
             validation(INVALID)
         }
         other => other,
@@ -206,7 +206,10 @@ impl Database {
             .map_err(|e| e.error)?;
         let connection = self.connect()?;
         audit(&connection, "database_backup", &id).map_err(|error| {
-            tracing::error!(?error, "Snapshot saved but audit failed");
+            tracing::error!(
+                category = error.category(),
+                "Snapshot saved but audit failed"
+            );
             validation("Backup saved, but the local audit entry could not be recorded.")
         })
     }
@@ -229,6 +232,7 @@ impl Database {
         let prepared = Database::open(&staged)?;
         let source = prepared.connect()?;
         source.execute("UPDATE threat_feeds SET enabled=0 WHERE enabled<>0", [])?;
+        source.execute("UPDATE threat_feeds SET status='failed',error='Import interrupted by snapshot.' WHERE status='running'",[])?;
         source.execute(
             "UPDATE settings SET value=json_set(value,'$.enabled',json('false')) WHERE key='ai'",
             [],

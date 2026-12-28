@@ -1,6 +1,14 @@
 //! ThreatTrace desktop host. Offline services have no network or shell permissions.
+mod attack;
 mod commands;
+mod correlation;
+mod detection;
+mod evidence;
+mod feeds;
+mod indicators;
+mod investigations;
 mod maintenance;
+mod reports;
 mod services;
 
 use services::DesktopService;
@@ -34,7 +42,9 @@ pub fn run() {
             tracing_subscriber::fmt()
                 .with_ansi(false)
                 .with_env_filter(
-                    EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
+                    EnvFilter::try_from_default_env()
+                        .unwrap_or_else(|_| EnvFilter::new("info"))
+                        .add_directive("evtx=off".parse()?),
                 )
                 .with_writer(writer)
                 .try_init()
@@ -75,6 +85,54 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            reports::preview_report,
+            reports::export_report,
+            reports::report_jobs,
+            reports::cancel_report_job,
+            feeds::select_feed_file,
+            feeds::import_local_feed,
+            feeds::local_feeds,
+            feeds::local_feed_errors,
+            feeds::feed_jobs,
+            feeds::cancel_feed_job,
+            attack::attack_matrix,
+            attack::attack_technique,
+            evidence::query_evidence,
+            evidence::inspect_evidence,
+            evidence::select_evidence_file,
+            evidence::acquire_evidence,
+            evidence::verify_evidence,
+            evidence::evidence_jobs,
+            evidence::cancel_evidence_job,
+            evidence::export_evidence,
+            investigations::query_investigations,
+            investigations::get_investigation,
+            investigations::save_investigation,
+            investigations::add_case_note,
+            investigations::link_case_artifact,
+            investigations::case_activity,
+            correlation::start_correlation,
+            correlation::correlation_status,
+            correlation::cancel_correlation,
+            correlation::correlation_page,
+            indicators::ioc_overview,
+            indicators::query_iocs,
+            indicators::get_ioc,
+            indicators::save_ioc,
+            indicators::set_watchlist,
+            indicators::select_ioc_file,
+            indicators::import_ioc_file,
+            indicators::export_ioc_file,
+            detection::detection_overview,
+            detection::query_rules,
+            detection::rule_versions,
+            detection::save_detection_rule,
+            detection::query_alerts,
+            detection::get_alert,
+            detection::review_alert,
+            detection::start_analysis,
+            detection::analysis_status,
+            detection::cancel_analysis,
             commands::get_dashboard,
             commands::query_events,
             commands::get_event,

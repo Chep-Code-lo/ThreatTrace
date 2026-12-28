@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-feed-jobs"
+description = "Enables the feed_jobs command without any pre-configured scope."
+commands.allow = ["feed_jobs"]
+
+[[permission]]
+identifier = "deny-feed-jobs"
+description = "Denies the feed_jobs command without any pre-configured scope."
+commands.deny = ["feed_jobs"]

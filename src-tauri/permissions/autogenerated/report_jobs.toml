@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-report-jobs"
+description = "Enables the report_jobs command without any pre-configured scope."
+commands.allow = ["report_jobs"]
+
+[[permission]]
+identifier = "deny-report-jobs"
+description = "Denies the report_jobs command without any pre-configured scope."
+commands.deny = ["report_jobs"]

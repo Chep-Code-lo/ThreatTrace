@@ -1,0 +1,58 @@
+.correlation-form,
+.correlation-results {
+  display: grid;
+  gap: 14px;
+}
+.correlation-scope {
+  display: grid;
+  gap: 16px;
+  grid-template-columns: minmax(210px, 1fr) 160px 155px;
+}
+.correlation-scope label {
+  display: grid;
+  gap: 6px;
+}
+.correlation-scope input {
+  width: 100%;
+  min-width: 0;
+}
+.correlation-check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+}
+.correlation-check input,
+.detection-scan .correlation-check input {
+  width: 15px;
+  height: 15px;
+  min-width: 0;
+  accent-color: #51bcfc;
+}
+.correlation-results {
+  padding: 15px 20px;
+  overflow-wrap: anywhere;
+}
+.correlation-group {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  border-top: 1px solid #293950;
+  padding-top: 12px;
+  line-height: 1.7;
+}
+.correlation-limit {
+  color: #f1c878;
+}
+.correlation-results summary {
+  cursor: pointer;
+}
+@media (max-width: 1050px) {
+  .correlation-scope {
+    grid-template-columns: 1fr 1fr;
+  }
+  .correlation-scope label:first-child {
+    grid-column: 1/-1;
+  }
+}

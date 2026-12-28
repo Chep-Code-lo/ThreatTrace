@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-select-ioc-file"
+description = "Enables the select_ioc_file command without any pre-configured scope."
+commands.allow = ["select_ioc_file"]
+
+[[permission]]
+identifier = "deny-select-ioc-file"
+description = "Denies the select_ioc_file command without any pre-configured scope."
+commands.deny = ["select_ioc_file"]

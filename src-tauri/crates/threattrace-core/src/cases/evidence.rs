@@ -32,7 +32,32 @@ fn validate(input: &EvidenceInput, name: &str) -> Result<()> {
     }
     Ok(())
 }
-fn hash_file(path: &Path, context: Option<&JobContext>) -> Result<(String, u64)> {
+fn validate_actor(actor: &str) -> Result<()> {
+    if actor.trim().is_empty() || actor.len() > 256 {
+        return Err(CoreError::Validation(
+            "An analyst is required for evidence operations.".into(),
+        ));
+    }
+    Ok(())
+}
+fn publish(file: tempfile::NamedTempFile, destination: &Path) -> Result<()> {
+    file.as_file().sync_all()?;
+    file.persist_noclobber(destination).map_err(|e| {
+        if e.error.kind() == std::io::ErrorKind::AlreadyExists {
+            CoreError::Validation(
+                "Choose a new filename. Evidence exports never overwrite existing files.".into(),
+            )
+        } else {
+            CoreError::Io(e.error)
+        }
+    })?;
+    Ok(())
+}
+fn hash_file(
+    path: &Path,
+    context: Option<&JobContext>,
+    output: &mut dyn Write,
+) -> Result<(String, u64)> {
     let metadata = std::fs::symlink_metadata(path)?;
     if !metadata.is_file() || metadata.file_type().is_symlink() {
         return Err(CoreError::Validation(
@@ -51,6 +76,9 @@ fn hash_file(path: &Path, context: Option<&JobContext>) -> Result<(String, u64)>
         if read == 0 {
             break;
         }
+        output
+            .write_all(&buffer[..read])
+            .map_err(CoreError::Output)?;
         digest.update(&buffer[..read]);
         bytes += read as u64;
         if bytes.is_multiple_of(4 * 1024 * 1024) {
@@ -58,6 +86,20 @@ fn hash_file(path: &Path, context: Option<&JobContext>) -> Result<(String, u64)>
                 context.progress(bytes, metadata.len())?;
             }
         }
+    }
+    let after = std::fs::symlink_metadata(path)?;
+    if bytes != metadata.len()
+        || after.len() != bytes
+        || after.modified().ok() != metadata.modified().ok()
+        || !after.is_file()
+        || after.file_type().is_symlink()
+    {
+        return Err(CoreError::Validation(
+            "Managed evidence changed while reading.".into(),
+        ));
+    }
+    if let Some(ctx) = context {
+        ctx.progress(bytes, bytes)?;
     }
     Ok((format!("{:x}", digest.finalize()), bytes))
 }
@@ -77,10 +119,15 @@ impl EvidenceService {
     }
     pub fn jobs(&self) -> Result<Vec<BackgroundJob>> {
         Ok(self
-            .db
-            .list_jobs(None)?
+            .jobs
+            .list(None)?
             .into_iter()
-            .filter(|j| matches!(j.kind.as_str(), "evidence" | "integrity"))
+            .filter(|j| {
+                matches!(
+                    j.kind.as_str(),
+                    "evidence" | "integrity" | "evidence_export"
+                )
+            })
             .collect())
     }
     pub async fn start(
@@ -161,33 +208,47 @@ impl EvidenceService {
         context.progress(bytes, bytes)?;
         temporary.as_file().sync_all()?;
         let sha256 = format!("{:x}", sha.finalize());
-        temporary
-            .persist_noclobber(&destination)
-            .map_err(|e| CoreError::Io(e.error))?;
         let now = chrono::Utc::now().timestamp_millis();
         let mut connection = self.db.connect()?;
         let tx = connection.transaction()?;
-        let outcome = (|| {
-            tx.execute("INSERT INTO evidence(id,original_filename,size,sha256,managed_filename,imported_at,source,description) VALUES(?,?,?,?,?,?,?,?)",params![id,name,bytes as i64,sha256,managed,now,input.source,input.description])?;
-            tx.execute("INSERT INTO evidence_custody(id,evidence_id,timestamp,actor,operation,details) VALUES(?,?,?,?,?,?)",params![uuid::Uuid::new_v4().to_string(),id,now,input.actor,"imported",serde_json::json!({"sha256":sha256,"size":bytes,"source":input.source}).to_string()])?;
-            if let Some(case) = &input.investigation_id {
-                tx.execute("INSERT INTO investigation_evidence(investigation_id,evidence_id,attached_at) VALUES(?,?,?)",params![case,id,now])?;
-            }
+        tx.execute("INSERT INTO evidence(id,original_filename,size,sha256,managed_filename,imported_at,source,description) VALUES(?,?,?,?,?,?,?,?)",params![id,name,bytes as i64,sha256,managed,now,input.source,input.description])?;
+        tx.execute("INSERT INTO evidence_custody(id,evidence_id,timestamp,actor,operation,details) VALUES(?,?,?,?,?,?)",params![uuid::Uuid::new_v4().to_string(),id,now,input.actor,"imported",serde_json::json!({"sha256":sha256,"size":bytes,"source":input.source}).to_string()])?;
+        if let Some(case) = &input.investigation_id {
+            tx.execute("INSERT INTO investigation_evidence(investigation_id,evidence_id,attached_at) VALUES(?,?,?)",params![case,id,now])?;
+            tx.execute(
+                "UPDATE investigations SET updated_at=? WHERE id=?",
+                params![now, case],
+            )?;
             audit(
                 &tx,
-                "evidence_imported",
-                "evidence",
-                &id,
-                serde_json::json!({"actor":input.actor,"sha256":sha256,"size":bytes}),
+                "artifact_attached",
+                "investigation",
+                case,
+                serde_json::json!({"actor":input.actor,"kind":"evidence","artifactId":id}),
             )?;
-            Ok::<_, CoreError>(())
-        })();
-        if let Err(error) = outcome {
-            drop(tx);
-            std::fs::remove_file(&destination)?;
-            return Err(error);
+            Database::record_custody(
+                &tx,
+                &id,
+                &input.actor,
+                "attached_to_investigation",
+                serde_json::json!({"investigationId":case}),
+            )?;
         }
-        tx.commit()?;
+        audit(
+            &tx,
+            "evidence_imported",
+            "evidence",
+            &id,
+            serde_json::json!({"actor":input.actor,"sha256":sha256,"size":bytes}),
+        )?;
+        context.check()?;
+        temporary
+            .persist_noclobber(&destination)
+            .map_err(|e| CoreError::Io(e.error))?;
+        if let Err(error) = tx.commit() {
+            std::fs::remove_file(&destination)?;
+            return Err(error.into());
+        }
         self.db.invalidate()?;
         Ok(id)
     }
@@ -205,6 +266,14 @@ impl EvidenceService {
                 "Invalid managed evidence path".into(),
             ));
         }
+        if std::fs::symlink_metadata(&self.root)?
+            .file_type()
+            .is_symlink()
+        {
+            return Err(CoreError::Validation(
+                "Managed evidence storage cannot be a symbolic link.".into(),
+            ));
+        }
         let root = self.root.canonicalize()?;
         let path = root.join(filename);
         let metadata = std::fs::symlink_metadata(&path)?;
@@ -215,15 +284,49 @@ impl EvidenceService {
         }
         Ok(path)
     }
-    fn verify_with(
+    pub(super) fn verify_with(
         &self,
         id: &str,
         actor: &str,
         context: Option<&JobContext>,
+        output: &mut dyn Write,
     ) -> Result<IntegrityResult> {
+        validate_actor(actor)?;
         let evidence = self.db.evidence_record(id)?;
-        let path = self.managed_path(id)?;
-        let (sha, size) = hash_file(&path, context)?;
+        let result = self
+            .managed_path(id)
+            .and_then(|path| hash_file(&path, context, output));
+        let (sha, size) = match result {
+            Ok(data) => data,
+            // Destination or progress failures say nothing about the source bytes.
+            Err(error @ CoreError::Output(_)) => {
+                self.db.evidence_custody(
+                    id,
+                    actor,
+                    "verified_copy_write_failed",
+                    serde_json::json!({}),
+                )?;
+                return Err(error);
+            }
+            Err(error @ (CoreError::Cancelled | CoreError::Database(_) | CoreError::Worker(_))) => {
+                return Err(error)
+            }
+            Err(error) => {
+                let missing =
+                    matches!(&error,CoreError::Io(e) if e.kind()==std::io::ErrorKind::NotFound);
+                self.record_check(
+                    id,
+                    actor,
+                    None,
+                    if missing {
+                        "integrity_missing"
+                    } else {
+                        "integrity_unverifiable"
+                    },
+                )?;
+                return Err(CoreError::Validation(if missing{"Managed evidence is missing."}else{"Evidence could not be verified. Check file access, storage and whether the file changed."}.into()));
+            }
+        };
         let valid = sha == evidence.sha256 && size == evidence.size;
         let result = IntegrityResult {
             evidence_id: id.into(),
@@ -234,24 +337,124 @@ impl EvidenceService {
             valid,
             checked_at: chrono::Utc::now().timestamp_millis(),
         };
-        self.db.connect()?.execute(
-            "UPDATE evidence SET last_verified_at=?,integrity=? WHERE id=?",
-            params![result.checked_at, result.valid, id],
-        )?;
-        self.db.evidence_custody(
+        self.record_check(
             id,
             actor,
+            Some(&result),
             if valid {
                 "integrity_verified"
             } else {
                 "integrity_mismatch"
             },
-            serde_json::to_value(&result)?,
         )?;
         Ok(result)
     }
+
+    fn record_check(
+        &self,
+        id: &str,
+        actor: &str,
+        result: Option<&IntegrityResult>,
+        operation: &str,
+    ) -> Result<()> {
+        let mut conn = self.db.connect()?;
+        let tx = conn.transaction()?;
+        tx.execute(
+            "UPDATE evidence SET last_verified_at=?,integrity=? WHERE id=?",
+            params![result.map(|r| r.checked_at), result.map(|r| r.valid), id],
+        )?;
+        Database::record_custody(&tx, id, actor, operation, serde_json::to_value(result)?)?;
+        tx.commit()?;
+        Ok(())
+    }
+    pub fn inspect(&self, id: &str, actor: &str) -> Result<EvidenceInspection> {
+        let detail = self.db.evidence_detail(id, actor)?;
+        let availability = match self
+            .managed_path(id)
+            .and_then(|p| Ok(std::fs::metadata(p)?.len()))
+        {
+            Ok(size) if size == detail.evidence.size => "available",
+            Ok(_) => "size_changed",
+            Err(CoreError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => "missing",
+            Err(CoreError::Io(_) | CoreError::Validation(_)) => "unverifiable",
+            Err(e) => return Err(e),
+        };
+        let conn = self.db.connect()?;
+        let mut stmt=conn.prepare("SELECT investigation_id FROM investigation_evidence WHERE evidence_id=? ORDER BY attached_at DESC LIMIT 100")?;
+        let cases = stmt
+            .query_map([id], |r| r.get(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(EvidenceInspection {
+            detail,
+            availability: availability.to_string(),
+            cases,
+        })
+    }
+    pub async fn start_export(
+        &self,
+        id: String,
+        actor: String,
+        destination: PathBuf,
+        manifest: bool,
+    ) -> Result<BackgroundJob> {
+        validate_actor(&actor)?;
+        let service = self.clone();
+        self.jobs
+            .start(
+                "evidence_export",
+                if manifest {
+                    "Export custody manifest"
+                } else {
+                    "Export verified evidence"
+                }
+                .into(),
+                0,
+                move |ctx| {
+                    if manifest {
+                        service.write_manifest(&id, &actor, &destination, Some(&ctx))?;
+                    } else {
+                        service.export_verified(&id, &actor, &destination, &ctx)?;
+                    }
+                    Ok(id)
+                },
+            )
+            .await
+    }
+    pub fn export_verified(
+        &self,
+        id: &str,
+        actor: &str,
+        destination: &Path,
+        ctx: &JobContext,
+    ) -> Result<()> {
+        validate_actor(actor)?;
+        if destination.try_exists()? {
+            return Err(CoreError::Validation(
+                "Choose a new evidence export filename.".into(),
+            ));
+        }
+        let mut out = tempfile::NamedTempFile::new_in(
+            destination
+                .parent()
+                .ok_or_else(|| CoreError::Validation("Choose a directory.".into()))?,
+        )?;
+        let result = self.verify_with(id, actor, Some(ctx), &mut out)?;
+        if !result.valid {
+            return Err(CoreError::Validation(
+                "Integrity mismatch. No copy was exported.".into(),
+            ));
+        }
+        ctx.check()?;
+        publish(out, destination)?;
+        self.db.evidence_custody(
+            id,
+            actor,
+            "verified_copy_exported",
+            serde_json::json!({"sha256":result.actual_sha256,"size":result.actual_size}),
+        )
+    }
     pub fn verify(&self, id: &str, actor: &str) -> Result<IntegrityResult> {
-        self.verify_with(id, actor, None)
+        self.verify_with(id, actor, None, &mut std::io::sink())
     }
     pub async fn start_verify(&self, id: String, actor: String) -> Result<BackgroundJob> {
         let service = self.clone();
@@ -265,6 +468,7 @@ impl EvidenceService {
                         &id,
                         &actor,
                         Some(&context),
+                        &mut std::io::sink(),
                     )?)?)
                 },
             )
@@ -277,8 +481,16 @@ impl EvidenceService {
         Ok(EvidenceManifest{version:1,exported_at:chrono::Utc::now().timestamp_millis(),evidence,limitations:vec!["A manifest does not make storage tamper-proof. Original evidence was not modified.".into(),"Metadata preview contains at most100 custody records; full manifest export streams all custody entries.".into()]})
     }
     pub fn export_manifest(&self, id: &str, actor: &str, destination: &Path) -> Result<u64> {
-        self.db
-            .evidence_custody(id, actor, "manifest_exported", serde_json::json!({}))?;
+        self.write_manifest(id, actor, destination, None)
+    }
+    fn write_manifest(
+        &self,
+        id: &str,
+        actor: &str,
+        destination: &Path,
+        context: Option<&JobContext>,
+    ) -> Result<u64> {
+        validate_actor(actor)?;
         let evidence = self.db.evidence_record(id)?;
         let parent = destination
             .parent()
@@ -292,6 +504,9 @@ impl EvidenceService {
         let mut stmt=tx.prepare("SELECT id,evidence_id,timestamp,actor,operation,details FROM evidence_custody WHERE evidence_id=? ORDER BY timestamp,id")?;
         let mut count = 0_u64;
         for entry in stmt.query_map([id], custody_row)? {
+            if let Some(ctx) = context {
+                ctx.check()?;
+            }
             if count > 0 {
                 file.write_all(b",")?;
             }
@@ -302,8 +517,16 @@ impl EvidenceService {
         file.as_file().sync_all()?;
         drop(stmt);
         tx.commit()?;
-        file.persist(destination)
-            .map_err(|e| CoreError::Io(e.error))?;
+        if let Some(ctx) = context {
+            ctx.check()?;
+        }
+        publish(file, destination)?;
+        self.db.evidence_custody(
+            id,
+            actor,
+            "manifest_exported",
+            serde_json::json!({"records":count}),
+        )?;
         Ok(count)
     }
 }

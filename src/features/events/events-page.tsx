@@ -336,7 +336,11 @@ export default function EventsPage() {
           </div>
         </div>
       </section>
-      <EventDetailPanel id={detailId} onClose={() => selectEvent(null)} />
+      <EventDetailPanel
+        key={detailId}
+        id={detailId}
+        onClose={() => selectEvent(null)}
+      />
     </div>
   );
 }

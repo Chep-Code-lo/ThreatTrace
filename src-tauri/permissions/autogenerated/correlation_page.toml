@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-correlation-page"
+description = "Enables the correlation_page command without any pre-configured scope."
+commands.allow = ["correlation_page"]
+
+[[permission]]
+identifier = "deny-correlation-page"
+description = "Denies the correlation_page command without any pre-configured scope."
+commands.deny = ["correlation_page"]

@@ -59,8 +59,8 @@ pub struct InvestigationQuery {
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct InvestigationPage {
-    pub items: Vec<Investigation>,
+pub struct InvestigationPage<T = Investigation> {
+    pub items: Vec<T>,
     pub next_cursor: Option<String>,
     pub total: u64,
 }
@@ -303,4 +303,50 @@ pub struct CorrelationResult {
     pub total_matching_events: u64,
     pub truncated: bool,
     pub limitations: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CorrelationPage {
+    pub request: CorrelationRequest,
+    pub result: CorrelationResult,
+    pub group_count: usize,
+    pub timeline: Vec<crate::models::EventSummary>,
+    pub timeline_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InvestigationSummary {
+    pub id: String,
+    pub title: String,
+    pub status: InvestigationStatus,
+    pub severity: Severity,
+    pub assigned_analyst: String,
+    pub updated_at: i64,
+}
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CaseActivity {
+    pub id: i64,
+    pub timestamp: i64,
+    pub action: String,
+    pub actor: Option<String>,
+    pub status: Option<String>,
+    pub artifact_id: Option<String>,
+    pub kind: Option<String>,
+}
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActivityPage {
+    pub items: Vec<CaseActivity>,
+    pub next_cursor: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EvidenceInspection {
+    pub detail: EvidenceDetail,
+    pub availability: String,
+    pub cases: Vec<String>,
 }

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-attack-matrix"
+description = "Enables the attack_matrix command without any pre-configured scope."
+commands.allow = ["attack_matrix"]
+
+[[permission]]
+identifier = "deny-attack-matrix"
+description = "Denies the attack_matrix command without any pre-configured scope."
+commands.deny = ["attack_matrix"]

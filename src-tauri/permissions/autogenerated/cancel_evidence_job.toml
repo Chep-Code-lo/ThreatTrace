@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-cancel-evidence-job"
+description = "Enables the cancel_evidence_job command without any pre-configured scope."
+commands.allow = ["cancel_evidence_job"]
+
+[[permission]]
+identifier = "deny-cancel-evidence-job"
+description = "Denies the cancel_evidence_job command without any pre-configured scope."
+commands.deny = ["cancel_evidence_job"]

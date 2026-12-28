@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-add-case-note"
+description = "Enables the add_case_note command without any pre-configured scope."
+commands.allow = ["add_case_note"]
+
+[[permission]]
+identifier = "deny-add-case-note"
+description = "Denies the add_case_note command without any pre-configured scope."
+commands.deny = ["add_case_note"]

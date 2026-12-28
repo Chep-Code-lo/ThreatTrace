@@ -102,6 +102,9 @@ pub enum ReportKind {
     Detection,
     Ioc,
     Investigation,
+    Incident,
+    Timeline,
+    EvidenceInventory,
     Evidence,
     Attack,
 }
@@ -210,4 +213,40 @@ pub struct PlatformSettings {
     pub ai: AiConfig,
     pub remote_available: bool,
     pub ai_credential_configured: bool,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TechniqueRule {
+    pub id: String,
+    pub name: String,
+    pub enabled: bool,
+    pub severity: String,
+    pub version: u32,
+}
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TechniqueAlert {
+    pub id: i64,
+    pub title: String,
+    pub severity: String,
+    pub rule_id: String,
+    pub rule_version: u32,
+    pub event_id: i64,
+}
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TechniqueCase {
+    pub id: String,
+    pub title: String,
+}
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TechniqueDetail {
+    pub description: String,
+    pub references: Vec<String>,
+    pub rules: Vec<TechniqueRule>,
+    pub alerts: Vec<TechniqueAlert>,
+    pub cases: Vec<TechniqueCase>,
+    pub next_cursor: Option<i64>,
 }

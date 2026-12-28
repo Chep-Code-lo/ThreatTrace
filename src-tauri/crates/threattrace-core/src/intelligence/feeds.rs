@@ -115,6 +115,15 @@ impl Database {
         };
         Ok(feed)
     }
+    pub fn local_feed_history(&self) -> Result<Vec<Feed>> {
+        let connection = self.connect()?;
+        let mut stmt=connection.prepare(&format!("SELECT {COLS} FROM threat_feeds
+            WHERE kind IN ('local_csv','local_json','stix') AND endpoint IS NULL ORDER BY rowid DESC LIMIT 100"))?;
+        let items = stmt
+            .query_map([], row)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(items)
+    }
     pub fn list_feeds(&self) -> Result<Vec<Feed>> {
         let connection = self.connect()?;
         let mut stmt = connection.prepare(
@@ -191,7 +200,9 @@ pub(super) fn parse_item(value: &Value, source: &str) -> Result<IocInput> {
             .get("pattern")
             .and_then(Value::as_str)
             .ok_or_else(|| CoreError::Validation("STIX indicator has no pattern".into()))?;
-        let regex=regex::Regex::new(r#"^\[(ipv4-addr:value|ipv6-addr:value|domain-name:value|url:value|email-addr:value|file:hashes\.'MD5'|file:hashes\.'SHA-1'|file:hashes\.'SHA-256')\s*=\s*'([^']+)'\]$"#).map_err(|_|CoreError::Worker("STIX pattern parser failed".into()))?;
+        static STIX: std::sync::OnceLock<std::result::Result<regex::Regex, regex::Error>> =
+            std::sync::OnceLock::new();
+        let regex=STIX.get_or_init(||regex::Regex::new(r#"^\[(ipv4-addr:value|ipv6-addr:value|domain-name:value|url:value|email-addr:value|file:hashes\.'MD5'|file:hashes\.'SHA-1'|file:hashes\.'SHA-256')\s*=\s*'([^']+)'\]$"#)).as_ref().map_err(|_|CoreError::Worker("STIX pattern parser failed".into()))?;
         let captures=regex.captures(pattern).ok_or_else(||CoreError::Validation("Only single-value equality STIX patterns are supported; this pattern was retained as an import error".into()))?;
         let field = captures.get(1).map(|v| v.as_str()).unwrap_or("");
         let indicator = captures.get(2).map(|v| v.as_str()).unwrap_or("");
@@ -268,6 +279,7 @@ pub(super) fn parse_item(value: &Value, source: &str) -> Result<IocInput> {
         source: source.into(),
     })
 }
+#[cfg(feature = "remote")]
 pub(super) fn record(
     db: &Database,
     feed: &Feed,
@@ -320,6 +332,7 @@ pub(super) fn finish(db: &Database, id: &str, result: &FeedSyncResult) -> Result
         serde_json::json!({"id":id,"result":result}),
     )
 }
+#[cfg(feature = "remote")]
 pub(super) fn sync_values(
     db: &Database,
     id: &str,
@@ -374,6 +387,123 @@ pub(super) fn structured(value: Value) -> Result<Vec<Value>> {
         )),
     }
 }
+struct LocalBatch<'a> {
+    db: &'a Database,
+    feed: &'a Feed,
+    ctx: &'a JobContext,
+    accepted: Vec<IocInput>,
+    errors: Vec<(i64, String)>,
+    result: FeedSyncResult,
+}
+impl LocalBatch<'_> {
+    fn push(&mut self, number: u64, value: Result<Value>) -> Result<()> {
+        self.ctx.check()?;
+        self.result.processed += 1;
+        let parsed = value.and_then(|v| {
+            if self.feed.config.kind == "stix"
+                && v.get("type").and_then(Value::as_str) != Some("indicator")
+            {
+                return Err(CoreError::Validation(
+                    "Only STIX indicator objects are supported.".into(),
+                ));
+            }
+            let mut input = parse_item(&v, &self.feed.config.name)?;
+            input.value = crate::security::validate_ioc_input(&input)?;
+            Ok(input)
+        });
+        match parsed {
+            Ok(input) => self.accepted.push(input),
+            Err(CoreError::Validation(message)) => self.errors.push((number as i64, message)),
+            Err(error) => return Err(error),
+        }
+        if self.accepted.len() + self.errors.len() >= 100 {
+            self.flush()?;
+        }
+        Ok(())
+    }
+    fn flush(&mut self) -> Result<()> {
+        self.ctx.check()?;
+        if self.accepted.is_empty() && self.errors.is_empty() {
+            return Ok(());
+        }
+        let mut conn = self.db.connect()?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let now = chrono::Utc::now().timestamp_millis();
+        let mut added = 0;
+        {
+            // Feed assertions have no authority to overwrite an analyst's verdict
+            // or watchlist. Retain the source even for an existing normalized IOC.
+            let mut insert=tx.prepare_cached("INSERT INTO iocs(kind,value,verdict,reputation,confidence,tags,watchlist,first_seen,last_seen)
+                VALUES(?,?,'unknown',?,?,?,0,?,?) ON CONFLICT(kind,value) DO NOTHING")?;
+            let mut observe = tx.prepare_cached(
+                "INSERT INTO ioc_sources(ioc_id,source,observed_at)
+                SELECT id,?,? FROM iocs WHERE kind=? AND value=?
+                ON CONFLICT(ioc_id,source) DO UPDATE SET observed_at=excluded.observed_at",
+            )?;
+            for item in &self.accepted {
+                self.ctx.check()?;
+                let note = format!("Feed assessment ({}) · {}", item.verdict, item.reputation);
+                let note = crate::import::truncate_utf8(&note, 1024);
+                added += insert.execute(params![
+                    item.kind,
+                    item.value,
+                    note,
+                    item.confidence,
+                    serde_json::to_string(&item.tags)?,
+                    now,
+                    now
+                ])? as u64;
+                observe.execute(params![item.source, now, item.kind, item.value])?;
+            }
+        }
+        for (number, message) in &self.errors {
+            tx.execute("INSERT INTO feed_errors(feed_id,record_number,message,raw_excerpt,created_at) VALUES(?,?,?,'',?)",params![self.feed.id,number,message,now])?;
+        }
+        let imported = self.result.imported + added;
+        tx.execute(
+            "UPDATE threat_feeds SET records=? WHERE id=?",
+            params![imported as i64, self.feed.id],
+        )?;
+        self.ctx.check()?;
+        tx.commit()?;
+        self.result.imported = imported;
+        self.result.failed += self.errors.len() as u64;
+        self.accepted.clear();
+        self.errors.clear();
+        self.db.invalidate()
+    }
+}
+
+// Reject pathological node counts before constructing a structured feed tree.
+// JSON syntax and string escaping are validated by serde_json.
+fn check_structure(input: &[u8], context: &JobContext) -> Result<()> {
+    let (mut quoted, mut escape, mut nodes) = (false, false, 0usize);
+    for (index, &b) in input.iter().enumerate() {
+        if index % 65536 == 0 {
+            context.check()?;
+        }
+        if escape {
+            escape = false;
+            continue;
+        }
+        if quoted && b == b'\\' {
+            escape = true;
+            continue;
+        }
+        if b == b'"' {
+            quoted = !quoted;
+        }
+        if !quoted && matches!(b, b'[' | b'{' | b',' | b':') {
+            nodes += 1;
+            if nodes > 250_000 {
+                return Err(CoreError::Validation(
+                    "Structured feed is too complex. Split it into smaller files.".into(),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
 pub(super) fn sync_local(
     db: &Database,
     id: &str,
@@ -381,57 +511,141 @@ pub(super) fn sync_local(
     context: &JobContext,
 ) -> Result<FeedSyncResult> {
     let feed = db.feed(id)?;
-    db.connect()?.execute(
-        "UPDATE threat_feeds SET status='running',error=NULL WHERE id=?",
-        [id],
-    )?;
-    match feed.config.kind.as_str() {
-        "local_csv" => {
-            let total = std::fs::metadata(path)?.len();
-            let mut result = FeedSyncResult {
+    if !matches!(
+        feed.config.kind.as_str(),
+        "local_csv" | "local_json" | "stix"
+    ) || feed.config.endpoint.is_some()
+    {
+        return Err(CoreError::Validation(
+            "Only local feeds can be imported.".into(),
+        ));
+    }
+    let changed=db.connect()?.execute("UPDATE threat_feeds SET status='running',error=NULL,records=0 WHERE id=? AND status<>'running'",[id])?;
+    if changed == 0 {
+        return Err(CoreError::Validation(
+            "This feed is already running.".into(),
+        ));
+    }
+    let result = (|| {
+        context.check()?;
+        let meta = std::fs::symlink_metadata(path)?;
+        if !meta.is_file() || meta.file_type().is_symlink() {
+            return Err(CoreError::Validation("Select a regular feed file.".into()));
+        }
+        let total = meta.len();
+        let mut batch = LocalBatch {
+            db,
+            feed: &feed,
+            ctx: context,
+            accepted: Vec::new(),
+            errors: Vec::new(),
+            result: FeedSyncResult {
                 processed: 0,
                 imported: 0,
                 failed: 0,
                 related_alerts: 0,
-            };
+            },
+        };
+        if feed.config.kind == "local_csv" {
+            context.progress(0, total)?;
             crate::import::reader::walk_records(
                 path,
                 crate::models::ImportFormat::Csv,
                 &context.cancellation,
                 |row| {
-                    context.check()?;
-                    let value = if let Some(error) = row.error {
-                        serde_json::json!({"parseError":error})
+                    let value = if row.error.is_some() {
+                        Err(CoreError::Validation(
+                            "Malformed or oversized CSV record.".into(),
+                        ))
                     } else {
-                        row.fields.unwrap_or(Value::Null)
+                        row.fields
+                            .ok_or_else(|| CoreError::Validation("Missing CSV fields.".into()))
                     };
-                    record(db, &feed, &value, row.record_number, &mut result)?;
-                    if result.processed.is_multiple_of(25) {
+                    batch.push(row.record_number, value)?;
+                    if batch.result.processed.is_multiple_of(100) {
                         context.progress(row.bytes_read, total)?;
                     }
                     Ok(true)
                 },
             )?;
-            finish(db, id, &result)?;
-            Ok(result)
-        }
-        "local_json" | "stix" => {
-            if std::fs::metadata(path)?.len() > 16 * 1024 * 1024 {
-                return Err(CoreError::Validation("JSON/STIX feeds are limited to16MiB; larger feeds must be split or converted to CSV".into()));
+        } else {
+            const MAX: u64 = 16 * 1024 * 1024;
+            if total > MAX {
+                return Err(CoreError::Validation(
+                    "JSON and STIX feeds are limited to 16 MiB.".into(),
+                ));
             }
             let mut bytes = Vec::new();
-            File::open(path)?
-                .take(16 * 1024 * 1024 + 1)
-                .read_to_end(&mut bytes)?;
-            let text = std::str::from_utf8(&bytes)
-                .map_err(|_| CoreError::Validation("Feed must be UTF-8".into()))?;
-            let value = serde_json::from_str(text.trim_start_matches('\u{feff}'))?;
-            sync_values(db, id, structured(value)?, context)
+            File::open(path)?.take(MAX + 1).read_to_end(&mut bytes)?;
+            if bytes.len() as u64 != total {
+                return Err(CoreError::Validation("Feed changed while reading.".into()));
+            }
+            check_structure(&bytes, context)?;
+            let data = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&bytes);
+            let root = serde_json::from_slice(data).map_err(|e| {
+                CoreError::Validation(format!(
+                    "Invalid JSON at line {}, column {}.",
+                    e.line(),
+                    e.column()
+                ))
+            })?;
+            let values = structured(root)?;
+            if values.len() > 10000 {
+                return Err(CoreError::Validation(
+                    "Split structured feeds into at most 10,000 records.".into(),
+                ));
+            }
+            let count = values.len() as u64;
+            context.progress(0, count)?;
+            for (index, item) in values.into_iter().enumerate() {
+                batch.push(index as u64 + 1, Ok(item))?;
+                if batch.result.processed.is_multiple_of(100) {
+                    context.progress(batch.result.processed, count)?;
+                }
+            }
         }
-        _ => Err(CoreError::Validation(
-            "Use optional provider synchronization for this feed type".into(),
-        )),
+        if batch.result.processed == 0 {
+            return Err(CoreError::Validation("No feed records were found.".into()));
+        }
+        let final_meta = std::fs::symlink_metadata(path)?;
+        if !final_meta.is_file()
+            || final_meta.len() != total
+            || final_meta.modified().ok() != meta.modified().ok()
+        {
+            return Err(CoreError::Validation(
+                "Feed changed while reading. Earlier committed batches are retained.".into(),
+            ));
+        }
+        batch.flush()?;
+        let end = if feed.config.kind == "local_csv" {
+            total
+        } else {
+            batch.result.processed
+        };
+        context.progress(end, end)?;
+        finish(db, id, &batch.result)?;
+        Ok(batch.result)
+    })();
+    if let Err(error) = &result {
+        let (state, message) = match error {
+            CoreError::Cancelled => (
+                "cancelled",
+                "Cancelled. Earlier committed batches are retained.",
+            ),
+            CoreError::Validation(m) => ("failed", m.as_str()),
+            _ => ("failed", "Local file or database operation failed."),
+        };
+        db.connect()?.execute(
+            "UPDATE threat_feeds SET status=?,error=?,last_synced_at=? WHERE id=?",
+            params![state, message, chrono::Utc::now().timestamp_millis(), id],
+        )?;
+        db.record_platform_audit(
+            "local_feed_stopped",
+            "provider",
+            serde_json::json!({"id":id,"status":state}),
+        )?;
     }
+    result
 }
 #[cfg(test)]
 mod tests {
@@ -449,5 +663,76 @@ mod tests {
         assert_eq!(input.kind, "sha256");
         assert_eq!(input.verdict, "unknown");
         assert!(parse_item(&serde_json::json!({"type":"indicator","pattern":"[ipv4-addr:value='192.0.2.1' OR ipv4-addr:value='192.0.2.2']"}),"fixture").is_err());
+    }
+}
+
+#[cfg(test)]
+mod local_tests {
+    use super::*;
+    fn feed(db: &Database, kind: &str) -> Result<Feed> {
+        db.save_feed(
+            None,
+            &FeedInput {
+                name: "local test".into(),
+                kind: kind.into(),
+                enabled: false,
+                endpoint: None,
+                timeout_seconds: 10,
+                cache_minutes: 60,
+                sync_interval_minutes: 0,
+            },
+        )
+    }
+    #[test]
+    fn local_feeds_preserve_verdict_and_record_errors_failures_and_cancellation() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("synthetic.csv");
+        let db = Database::open(dir.path().join("db"))?;
+        let ioc = db.upsert_ioc(&IocInput {
+            kind: "domain".into(),
+            value: "example.test".into(),
+            source: "Analyst".into(),
+            verdict: "benign".into(),
+            confidence: 95,
+            watchlist: true,
+            tags: vec![],
+            reputation: "Reviewed".into(),
+        })?;
+        std::fs::write(&path,"kind,value,verdict\ndomain,Example.test,malicious\nipv4,192.0.2.1,malicious\nipv4,192.0.2.1,malicious\nipv4,invalid,unknown\n")?;
+        let csv = feed(&db, "local_csv")?;
+        let result = sync_local(&db, &csv.id, &path, &crate::jobs::test_context(&db))?;
+        assert_eq!(
+            (result.processed, result.imported, result.failed),
+            (4, 1, 1)
+        );
+        assert_eq!(db.feed(&csv.id)?.status, "completed_with_errors");
+        assert_eq!(db.feed_errors(&csv.id)?.len(), 1);
+        let original = db.get_ioc(ioc.id)?;
+        assert_eq!(original.ioc.verdict, "benign");
+        assert!(original.ioc.watchlist);
+        assert_eq!(original.sources.len(), 2);
+        assert_eq!(db.ioc_overview()?.malicious, 0);
+        let stix = feed(&db, "stix")?;
+        std::fs::write(
+            &path,
+            r#"{"objects":[{"type":"indicator","pattern":"[domain-name:value='sample.test']"}]}"#,
+        )?;
+        assert_eq!(
+            sync_local(&db, &stix.id, &path, &crate::jobs::test_context(&db))?.imported,
+            1
+        );
+        let json = feed(&db, "local_json")?;
+        std::fs::write(&path, "{bad")?;
+        assert!(sync_local(&db, &json.id, &path, &crate::jobs::test_context(&db)).is_err());
+        assert_eq!(db.feed(&json.id)?.status, "failed");
+        let ctx = crate::jobs::test_context(&db);
+        ctx.cancellation.cancel();
+        assert!(matches!(
+            sync_local(&db, &csv.id, &path, &ctx),
+            Err(CoreError::Cancelled)
+        ));
+        assert_eq!(db.feed(&csv.id)?.status, "cancelled");
+        assert_eq!(db.local_feed_history()?.len(), 3);
+        Ok(())
     }
 }

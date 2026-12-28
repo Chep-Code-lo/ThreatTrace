@@ -1,0 +1,83 @@
+.detection-actions,
+.detection-overview,
+.detection-evidence {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.detection-overview {
+  padding: 18px 22px;
+  gap: 22px;
+}
+.detection-overview > div {
+  flex: 1;
+  min-width: 95px;
+}
+.detection-overview strong {
+  display: block;
+  font-size: 22px;
+  margin-top: 6px;
+  font-variant-numeric: tabular-nums;
+}
+.detection-scan {
+  padding: 14px 18px;
+}
+.detection-scan [role="status"] {
+  margin-top: 10px;
+}
+.detection-scan input,
+.panel .filter-bar input[aria-label="Alert search"] {
+  flex: 1;
+  min-width: 180px;
+}
+.detection-form {
+  display: grid;
+  gap: 16px;
+  overflow-wrap: anywhere;
+}
+.detection-form label {
+  display: grid;
+  gap: 8px;
+}
+.detection-form textarea {
+  resize: vertical;
+  min-height: 80px;
+  color: #dce9f6;
+  background: #0b1320;
+  border: 1px solid #31465e;
+  border-radius: 7px;
+  padding: 12px;
+  font: inherit;
+  line-height: 1.5;
+}
+.detection-form .rule-editor {
+  font-family: Consolas, monospace;
+  font-size: 12px;
+}
+.detection-form details {
+  border-top: 1px solid #293950;
+  padding-top: 12px;
+}
+.detection-form summary {
+  cursor: pointer;
+  color: #b9cce2;
+}
+.detection-form details[open] summary {
+  margin-bottom: 10px;
+}
+.detection-link {
+  color: #66cdf9;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.detection-evidence {
+  max-height: 170px;
+  overflow: auto;
+}
+.detection-form .raw-view {
+  max-height: 300px;
+}
+.detection-scan progress {
+  accent-color: #52b9e8;
+}

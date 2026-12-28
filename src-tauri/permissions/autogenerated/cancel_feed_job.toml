@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-cancel-feed-job"
+description = "Enables the cancel_feed_job command without any pre-configured scope."
+commands.allow = ["cancel_feed_job"]
+
+[[permission]]
+identifier = "deny-cancel-feed-job"
+description = "Denies the cancel_feed_job command without any pre-configured scope."
+commands.deny = ["cancel_feed_job"]

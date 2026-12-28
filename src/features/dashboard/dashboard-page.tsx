@@ -1,4 +1,4 @@
-﻿import { useState } from "react";
+import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
 import {
@@ -94,7 +94,7 @@ export default function DashboardPage() {
                 <div>
                   <h2>Start with your first log file</h2>
                   <p>
-                    Import JSON, JSONL, CSV, TSV, Syslog, XML or text.
+                    Import JSON, JSONL, CSV, TSV, Syslog, XML, EVTX or text.
                     ThreatTrace keeps raw records and import provenance on this
                     device.
                   </p>

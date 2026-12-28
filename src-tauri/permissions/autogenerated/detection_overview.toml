@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-detection-overview"
+description = "Enables the detection_overview command without any pre-configured scope."
+commands.allow = ["detection_overview"]
+
+[[permission]]
+identifier = "deny-detection-overview"
+description = "Denies the detection_overview command without any pre-configured scope."
+commands.deny = ["detection_overview"]

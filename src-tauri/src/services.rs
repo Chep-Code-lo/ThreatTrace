@@ -14,6 +14,7 @@ use threattrace_core::{
     import::{preview, ImportService},
     jobs::{BackgroundJob, JobService},
     models::*,
+    security::IocBatch,
     CoreError, Database, Result,
 };
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
@@ -42,8 +43,15 @@ struct FileGrant {
 pub struct DesktopService {
     database: Database,
     importer: ImportService,
+    pub(crate) intelligence: threattrace_core::intelligence::IntelligenceService,
+    feed_grant: Arc<Mutex<Option<FileGrant>>>,
+    pub(crate) evidence: threattrace_core::cases::EvidenceService,
+    evidence_grant: Arc<Mutex<Option<FileGrant>>>,
+    pub(crate) correlation: threattrace_core::cases::CorrelationService,
+    pub(crate) analysis: threattrace_core::security::AnalysisService,
     grants: Arc<Mutex<HashMap<String, FileGrant>>>,
     restore_grant: Arc<Mutex<Option<FileGrant>>>,
+    indicator_grant: Arc<Mutex<Option<(FileGrant, IocBatch)>>>,
     database_jobs: JobService,
     last_database_job: Arc<Mutex<Option<String>>>,
     workers: Arc<Semaphore>,
@@ -56,9 +64,21 @@ impl DesktopService {
     pub fn new(database: Database, data_directory: PathBuf) -> Self {
         Self {
             importer: ImportService::new(database.clone()),
+            analysis: threattrace_core::security::AnalysisService::new(database.clone()),
+            correlation: threattrace_core::cases::CorrelationService::new(database.clone()),
+            intelligence: threattrace_core::intelligence::IntelligenceService::new(
+                database.clone(),
+            ),
+            feed_grant: Arc::new(Mutex::new(None)),
+            evidence: threattrace_core::cases::EvidenceService::new(
+                database.clone(),
+                data_directory.join("evidence"),
+            ),
+            evidence_grant: Arc::new(Mutex::new(None)),
             database_jobs: JobService::single_worker(database.clone()),
             last_database_job: Arc::new(Mutex::new(None)),
             restore_grant: Arc::new(Mutex::new(None)),
+            indicator_grant: Arc::new(Mutex::new(None)),
             database,
             grants: Arc::new(Mutex::new(HashMap::new())),
             workers: Arc::new(Semaphore::new(4)),
@@ -205,13 +225,102 @@ impl DesktopService {
         &self.data_directory
     }
 
-    fn ensure_database_available(&self) -> Result<()> {
+    pub(crate) fn ensure_database_available(&self) -> Result<()> {
         if self.database_jobs.active_count()? > 0 {
             return Err(CoreError::Validation(
                 "Wait for database maintenance to finish.".into(),
             ));
         }
         Ok(())
+    }
+
+    pub fn select_indicators(&self, path: PathBuf) -> Result<(FileSelection, usize)> {
+        let grant = self.file_grant(path)?;
+        let batch = IocBatch::read(&grant.path)?;
+        let grant = self.validate_grant(grant)?;
+        let result = (grant.selection.clone(), batch.count());
+        *self
+            .indicator_grant
+            .lock()
+            .map_err(|_| CoreError::Worker("Indicator selection unavailable".into()))? =
+            Some((grant, batch));
+        Ok(result)
+    }
+
+    pub fn import_indicators(&self, id: &str, confirmed: bool) -> Result<u64> {
+        self.ensure_database_available()?;
+        let (grant, batch) = self
+            .indicator_grant
+            .lock()
+            .map_err(|_| CoreError::Worker("Indicator selection unavailable".into()))?
+            .take_if(|(grant, _)| grant.selection.id == id)
+            .ok_or_else(|| CoreError::Validation("Select the indicator file again.".into()))?;
+        if !confirmed {
+            return Ok(0);
+        }
+        self.validate_grant(grant)?;
+        batch.apply(&self.database)
+    }
+
+    pub fn select_feed(&self, path: PathBuf) -> Result<FileSelection> {
+        let grant = self.file_grant(path)?;
+        let selection = grant.selection.clone();
+        *self
+            .feed_grant
+            .lock()
+            .map_err(|_| CoreError::Worker("Feed selection unavailable".into()))? = Some(grant);
+        Ok(selection)
+    }
+    pub async fn import_feed(
+        &self,
+        id: String,
+        kind: String,
+        name: String,
+    ) -> Result<BackgroundJob> {
+        self.ensure_database_available()?;
+        let grant = self
+            .feed_grant
+            .lock()
+            .map_err(|_| CoreError::Worker("Feed selection unavailable".into()))?
+            .take_if(|g| g.selection.id == id)
+            .ok_or_else(|| CoreError::Validation("Select the feed file again.".into()))?;
+        let service = self.clone();
+        let grant = self
+            .blocking(move |_| service.validate_grant(grant))
+            .await?;
+        self.intelligence.import_feed(grant.path, kind, name).await
+    }
+
+    pub fn select_evidence(&self, path: PathBuf) -> Result<FileSelection> {
+        let grant = self.file_grant(path)?;
+        let selection = grant.selection.clone();
+        *self
+            .evidence_grant
+            .lock()
+            .map_err(|_| CoreError::Worker("Evidence selection unavailable".into()))? = Some(grant);
+        Ok(selection)
+    }
+    pub async fn acquire_evidence(
+        &self,
+        id: String,
+        input: threattrace_core::cases::models::EvidenceInput,
+    ) -> Result<BackgroundJob> {
+        self.ensure_database_available()?;
+        let grant = self
+            .evidence_grant
+            .lock()
+            .map_err(|_| CoreError::Worker("Evidence selection unavailable".into()))?
+            .take_if(|g| g.selection.id == id)
+            .ok_or_else(|| {
+                CoreError::Validation("Choose the original evidence file again.".into())
+            })?;
+        let service = self.clone();
+        let grant = self
+            .blocking(move |_| service.validate_grant(grant))
+            .await?;
+        self.evidence
+            .start(grant.path, grant.selection.name, input)
+            .await
     }
 
     pub fn select_backup(&self, path: PathBuf) -> Result<FileSelection> {
@@ -360,7 +469,7 @@ impl DesktopService {
         match outcome {
             Ok(exported) => {
                 database.record_export_audit(filter, exported, false).map_err(|error| {
-                    tracing::error!(?error, "Export saved but audit write failed");
+                    tracing::error!(category=error.category(), "Export saved but audit write failed");
                     CoreError::Validation("The CSV was saved, but its audit entry could not be stored. Check the local database before exporting again.".into())
                 })?;
                 Ok(exported)
@@ -509,6 +618,83 @@ mod tests {
         assert!(service.start_restore(changed.id, true).await.is_err());
         Ok(())
     }
+    #[tokio::test]
+    async fn evidence_grants_are_isolated_and_rechecked() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let data = dir.path().join("data");
+        let db = Database::open(data.join("test.db"))?;
+        let service = DesktopService::new(db.clone(), data);
+        let file = dir.path().join("sample.bin");
+        std::fs::write(&file, b"synthetic evidence")?;
+        let selection = service.select_evidence(file.clone())?;
+        assert!(service.selected_file(&selection.id).is_err());
+        std::fs::write(&file, b"changed")?;
+        let input = threattrace_core::cases::models::EvidenceInput {
+            actor: "analyst".into(),
+            source: "test".into(),
+            description: String::new(),
+            investigation_id: None,
+        };
+        assert!(service
+            .acquire_evidence(selection.id.clone(), input.clone())
+            .await
+            .is_err());
+        assert!(service.acquire_evidence(selection.id, input).await.is_err());
+        assert_eq!(db.query_evidence(&Default::default())?.total, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn indicator_grants_are_isolated_and_single_use() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let data = dir.path().join("data");
+        let db = Database::open(data.join("test.db"))?;
+        let service = DesktopService::new(db.clone(), data);
+        let path = dir.path().join("sample.json");
+        std::fs::write(
+            &path,
+            r#"[{"kind":"domain","value":"example.test","source":"synthetic","confidence":25,"verdict":"unknown","tags":[],"reputation":"","watchlist":true}]"#,
+        )?;
+        let (selection, rows) = service.select_indicators(path.clone())?;
+        assert_eq!(rows, 1);
+        assert!(service.selected_file(&selection.id).is_err());
+        assert_eq!(service.import_indicators(&selection.id, false)?, 0);
+        assert!(service.import_indicators(&selection.id, true).is_err());
+        assert_eq!(db.ioc_overview()?.total, 0);
+        let (selection, _) = service.select_indicators(path.clone())?;
+        assert_eq!(service.import_indicators(&selection.id, true)?, 1);
+        assert!(service.import_indicators(&selection.id, true).is_err());
+        assert_eq!(db.ioc_overview()?.watchlist, 1);
+        let (selection, _) = service.select_indicators(path.clone())?;
+        std::fs::write(path, "[]")?;
+        assert!(service.import_indicators(&selection.id, true).is_err());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn evtx_drop_grant_rechecks_content_and_never_exposes_paths() -> Result<()> {
+        use threattrace_core::models::ImportFormat;
+        let dir = tempfile::tempdir()?;
+        let data = dir.path().join("data");
+        let db = Database::open(data.join("local.db"))?;
+        let service = DesktopService::new(db, data.canonicalize()?);
+        let path = dir.path().join("renamed.log");
+        std::fs::write(&path, include_bytes!("../../test-data/sample-events.evtx"))?;
+        let selected = service.register_files(vec![path.clone()])?.remove(0);
+        assert_eq!(selected.name, "renamed.log");
+        let preview = service
+            .preview_import(selected.id.clone(), Default::default())
+            .await?;
+        assert_eq!(preview.format, ImportFormat::Evtx);
+        assert_eq!(preview.records.len(), 5);
+        std::fs::write(path, "changed after preview")?;
+        assert!(service
+            .start_import(selected.id, Default::default())
+            .await
+            .is_err());
+        Ok(())
+    }
+
     #[test]
     fn selections_are_opaque_and_changed_files_are_rejected() -> Result<()> {
         let temporary = tempfile::tempdir()?;

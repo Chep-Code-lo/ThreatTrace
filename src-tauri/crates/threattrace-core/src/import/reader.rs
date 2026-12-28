@@ -14,14 +14,34 @@ pub(crate) struct RawRecord {
     pub raw: String,
     pub error: Option<String>,
     pub fields: Option<Value>,
+    pub evtx: Option<crate::models::EvtxFrame>,
 }
 
-pub(super) fn detect_format(path: &Path) -> Result<ImportFormat> {
+pub(super) fn detect_format(path: &Path, requested: Option<ImportFormat>) -> Result<ImportFormat> {
     let extension = path
         .extension()
         .and_then(|extension| extension.to_str())
         .unwrap_or("")
         .to_ascii_lowercase();
+    let mut prefix = [0_u8; 8192];
+    let length = File::open(path)?.read(&mut prefix)?;
+    let binary = prefix[..length].starts_with(super::evtx::SIGNATURE);
+    if binary && requested.is_some_and(|format| format != ImportFormat::Evtx) {
+        return Err(CoreError::Validation(
+            "Binary Windows event logs require EVTX format.".into(),
+        ));
+    }
+    if binary {
+        return Ok(ImportFormat::Evtx);
+    }
+    if requested == Some(ImportFormat::Evtx) || (requested.is_none() && extension == "evtx") {
+        return Err(CoreError::Validation(
+            "Missing EVTX file signature. Check the file or choose its actual format.".into(),
+        ));
+    }
+    if let Some(format) = requested {
+        return Ok(format);
+    }
     match extension.as_str() {
         "json" => return Ok(ImportFormat::Json),
         "jsonl" | "ndjson" => return Ok(ImportFormat::Jsonl),
@@ -31,8 +51,6 @@ pub(super) fn detect_format(path: &Path) -> Result<ImportFormat> {
         "xml" => return Ok(ImportFormat::Xml),
         _ => {}
     }
-    let mut prefix = [0_u8; 8192];
-    let length = File::open(path)?.read(&mut prefix)?;
     let content = String::from_utf8_lossy(&prefix[..length]);
     let trimmed = content.trim_start_matches('\u{feff}').trim_start();
     if trimmed.starts_with("<?xml ")
@@ -135,19 +153,39 @@ pub(crate) fn walk_records(
     path: &Path,
     format: ImportFormat,
     token: &CancellationToken,
+    emit: impl FnMut(RawRecord) -> Result<bool>,
+) -> Result<Option<String>> {
+    read_source(path, format, token, None, emit)
+}
+
+// The import pass supplies the selected size and modification time. Preview
+// may stop after five records and must never publish a partial source hash.
+pub(super) fn read_source(
+    path: &Path,
+    format: ImportFormat,
+    token: &CancellationToken,
+    expected: Option<(u64, Option<std::time::SystemTime>)>,
     mut emit: impl FnMut(RawRecord) -> Result<bool>,
-) -> Result<u64> {
+) -> Result<Option<String>> {
+    if format == ImportFormat::Evtx {
+        return super::evtx::walk(path, token, expected, &mut emit);
+    }
     let mut input = Input::new(path, token)?;
+    if input.reader.fill_buf()?.starts_with(super::evtx::SIGNATURE) {
+        return Err(CoreError::Validation(
+            "Binary Windows event logs require EVTX format.".into(),
+        ));
+    }
     input.skip_bom()?;
     match format {
         ImportFormat::Json => walk_json(&mut input, &mut emit)?,
         ImportFormat::Csv | ImportFormat::Tsv => walk_csv(&mut input, format, &mut emit)?,
         ImportFormat::Xml => {
-            return super::xml::walk_xml(input.reader, input.position, token, &mut emit)
+            super::xml::walk_xml(input.reader, input.position, token, &mut emit)?;
         }
         _ => walk_lines(&mut input, &mut emit)?,
     }
-    Ok(input.position)
+    Ok(None)
 }
 
 fn make_record(bytes: Vec<u8>, oversized: bool, number: u64, position: u64) -> RawRecord {
@@ -178,6 +216,7 @@ fn make_record(bytes: Vec<u8>, oversized: bool, number: u64, position: u64) -> R
         raw,
         error,
         fields: None,
+        evtx: None,
     }
 }
 

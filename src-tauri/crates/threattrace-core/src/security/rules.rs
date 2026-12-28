@@ -2,6 +2,9 @@ use super::models::*;
 use crate::{models::Severity, CoreError, Result};
 use serde_json::Value;
 pub fn field<'a>(event: &'a Value, name: &str) -> Option<&'a Value> {
+    if let Some(value) = event.get(name) {
+        return Some(value);
+    }
     let mut current = event;
     for key in name.split('.') {
         current = current.get(key)?;
@@ -90,6 +93,11 @@ pub fn validate_rule(rule: &RuleDefinition) -> Result<()> {
         Ok(())
     }
     check(&rule.condition, 0, &mut 0)?;
+    if serde_json::to_vec(rule)?.len() > 32 * 1024 {
+        return Err(CoreError::Validation(
+            "A serialized rule cannot exceed 32 KiB.".into(),
+        ));
+    }
     if let Some(aggregation) = &rule.aggregation {
         if !matches!(
             aggregation.group_by.as_str(),

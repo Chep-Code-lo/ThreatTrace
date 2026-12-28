@@ -17,10 +17,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if !(1_000..=1_000_000).contains(&count) {
         return Err("Dataset size must be between 1000 and 1000000".into());
     }
+    let mode = std::env::args().nth(2);
+    if let Some(value) = mode.as_deref() {
+        if !matches!(value, "rules" | "ioc") {
+            return Err("Use either rules or ioc for analysis measurements".into());
+        }
+    }
     let directory = tempfile::tempdir()?;
     let path = directory.path().join("benchmark.db");
     let database = Database::open(&path)?;
+    if mode.as_deref() == Some("ioc") {
+        for item in database.list_rules()? {
+            let mut rule = item.definition;
+            if rule.enabled {
+                rule.version += 1;
+                rule.enabled = false;
+                database.save_rule(&rule)?;
+            }
+        }
+    }
     let job = ImportJob {
+        source_sha256: None,
+        source_modified_at: None,
         id: "benchmark".into(),
         name: "DEMO generated benchmark".into(),
         format: ImportFormat::Jsonl,
@@ -36,17 +54,31 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         error: None,
     };
     database.create_import_job(&job)?;
+    let mut analysis_time = std::time::Duration::ZERO;
+    let mut extract_time = std::time::Duration::ZERO;
+    let mut extracted = 0;
+    let mut totals = threattrace_core::security::models::AnalysisCounts::default();
     let started = Instant::now();
     for first in (0..count).step_by(1000) {
         let events = (first..(first + 1000).min(count))
             .map(|index| {
-                let message = format!(
+                let mut message = format!(
                     "DEMO authentication attempt {} on host {}",
                     index,
                     index % 100
                 );
+                if mode.is_some() {
+                    message.push_str(&format!(
+                        " from 192.0.2.{} via example.org",
+                        index % 250 + 1
+                    ));
+                    if index.is_multiple_of(10) {
+                        message.push_str(" powershell.exe -EncodedCommand synthetic");
+                    }
+                }
                 let raw = serde_json::json!({"message":message,"index":index}).to_string();
                 NewEvent {
+                    evtx: None,
                     timestamp: Some(1_735_689_600_000 + index as i64 * 1000),
                     severity: if index.is_multiple_of(5) {
                         Severity::High
@@ -67,7 +99,48 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
             })
             .collect::<Vec<_>>();
-        database.insert_events(&job.id, &events, true)?;
+        let batch = database.insert_events(&job.id, &events, true)?;
+        if mode.is_some() {
+            // This fixture has no additional string-valued fields. The standalone
+            // extractor therefore sees the same input as automatic analysis.
+            let start = Instant::now();
+            for event in &events {
+                extracted +=
+                    std::hint::black_box(threattrace_core::security::extract_iocs(&event.message))
+                        .len();
+            }
+            extract_time += start.elapsed();
+            let start = Instant::now();
+            let outcome = database.analyze_event_ids(&batch.inserted_ids)?;
+            analysis_time += start.elapsed();
+            totals.events += outcome.events;
+            totals.alerts += outcome.alerts;
+            totals.iocs += outcome.iocs;
+        }
+    }
+    if let Some(mode) = mode {
+        assert_eq!(totals.events, count as u64);
+        let rules = database.list_rules()?;
+        let executions: u64 = rules.iter().map(|r| r.executions).sum();
+        let enabled = rules.iter().filter(|r| r.definition.enabled).count();
+        assert_eq!(executions, (count * enabled) as u64);
+        assert!(extracted > 0 && totals.iocs > 0);
+        if mode == "ioc" {
+            assert_eq!(totals.alerts, 0);
+        } else {
+            assert!(totals.alerts > 0);
+        }
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({
+                "mode":mode,"release":!cfg!(debug_assertions),"counts":totals,"enabled_rules":enabled,
+                "rule_evaluations":executions,"extractor_matches":extracted,
+                "extract_only_ms":extract_time.as_secs_f64()*1000.0,
+                "analysis_including_extraction_and_persistence_ms":analysis_time.as_secs_f64()*1000.0,
+                "database_bytes":database.status()?.database_bytes,
+            }))?
+        );
+        return Ok(());
     }
     let insert_ms = started.elapsed().as_secs_f64() * 1000.0;
     let started = Instant::now();

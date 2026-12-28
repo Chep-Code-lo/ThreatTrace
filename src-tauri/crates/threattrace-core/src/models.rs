@@ -26,6 +26,8 @@ impl Severity {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NewEvent {
+    #[serde(skip)]
+    pub evtx: Option<EvtxFrame>,
     pub timestamp: Option<i64>,
     pub severity: Severity,
     pub source: String,
@@ -60,7 +62,26 @@ pub struct EventSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct EvtxProvenance {
+    pub source_name: String,
+    pub source_sha256: Option<String>,
+    pub source_modified_at: Option<i64>,
+    pub file_offset: String,
+    pub parser: String,
+    pub frame_hex: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct EvtxFrame {
+    pub file_offset: u64,
+    pub bytes: Vec<u8>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct EventDetail {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub evtx: Option<EvtxProvenance>,
     #[serde(flatten)]
     pub event: EventSummary,
     pub raw: String,
@@ -155,6 +176,7 @@ pub enum ImportFormat {
     Tsv,
     Syslog,
     Xml,
+    Evtx,
     Text,
 }
 impl ImportFormat {
@@ -166,6 +188,7 @@ impl ImportFormat {
             Self::Tsv => "tsv",
             Self::Syslog => "syslog",
             Self::Xml => "xml",
+            Self::Evtx => "evtx",
             Self::Text => "text",
         }
     }
@@ -230,6 +253,8 @@ impl ImportStatus {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ImportJob {
+    pub source_sha256: Option<String>,
+    pub source_modified_at: Option<i64>,
     pub id: String,
     pub name: String,
     pub format: ImportFormat,

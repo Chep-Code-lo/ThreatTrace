@@ -10,6 +10,8 @@ pub enum CoreError {
     Database(#[from] rusqlite::Error),
     #[error("File operation failed: {0}")]
     Io(#[from] std::io::Error),
+    #[error("Output file could not be written")]
+    Output(#[source] std::io::Error),
     #[error("Invalid JSON: {0}")]
     Json(#[from] serde_json::Error),
     #[error("Invalid CSV: {0}")]
@@ -22,7 +24,24 @@ pub enum CoreError {
     Worker(String),
 }
 
-/// Safe IPC error. Internal diagnostics are written only to local structured logs.
+impl CoreError {
+    /// A stable diagnostic category. Underlying parse and database messages can
+    /// include imported values, paths, queries or analyst text.
+    pub fn category(&self) -> &'static str {
+        match self {
+            Self::Validation(_) => "validation",
+            Self::Database(_) => "database",
+            Self::Io(_) => "io",
+            Self::Output(_) => "output",
+            Self::Json(_) | Self::Csv(_) => "parse",
+            Self::NotFound(_) => "not_found",
+            Self::Cancelled => "cancelled",
+            Self::Worker(_) => "worker",
+        }
+    }
+}
+
+/// Safe IPC error. Diagnostic logs contain only the error category.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppError {
@@ -32,7 +51,7 @@ pub struct AppError {
 
 impl From<CoreError> for AppError {
     fn from(value: CoreError) -> Self {
-        tracing::error!(error = ?value, "application operation failed");
+        tracing::error!(category = value.category(), "application operation failed");
         let (code, message) = match value {
             CoreError::Validation(message) => ("validation", message),
             CoreError::NotFound(message) => ("not_found", message),
@@ -40,6 +59,10 @@ impl From<CoreError> for AppError {
             CoreError::Database(_) => (
                 "database",
                 "The local database operation failed. See the local diagnostic log.".into(),
+            ),
+            CoreError::Output(_) => (
+                "output",
+                "The destination could not be written. Check space and permissions.".into(),
             ),
             CoreError::Io(_) => (
                 "io",

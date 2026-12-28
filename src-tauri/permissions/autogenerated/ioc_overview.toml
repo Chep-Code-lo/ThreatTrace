@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-ioc-overview"
+description = "Enables the ioc_overview command without any pre-configured scope."
+commands.allow = ["ioc_overview"]
+
+[[permission]]
+identifier = "deny-ioc-overview"
+description = "Denies the ioc_overview command without any pre-configured scope."
+commands.deny = ["ioc_overview"]

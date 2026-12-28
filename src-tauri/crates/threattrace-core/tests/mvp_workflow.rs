@@ -133,6 +133,8 @@ fn export_keeps_full_messages_and_escapes_spreadsheet_cells() {
     let directory = tempfile::tempdir().unwrap();
     let database = Database::open(directory.path().join("export.db")).unwrap();
     let job = ImportJob {
+        source_sha256: None,
+        source_modified_at: None,
         id: "export-fixture".into(),
         name: "DEMO export".into(),
         format: ImportFormat::Jsonl,
@@ -151,6 +153,7 @@ fn export_keeps_full_messages_and_escapes_spreadsheet_cells() {
     let message = format!("=SUM(A1){}", "x".repeat(5000));
     let raw = serde_json::json!({"message": message}).to_string();
     let event = NewEvent {
+        evtx: None,
         timestamp: None,
         severity: Severity::Info,
         source: "DEMO source".into(),
@@ -175,4 +178,45 @@ fn export_keeps_full_messages_and_escapes_spreadsheet_cells() {
         .unwrap()
         .unwrap();
     assert_eq!(record.get(10), Some(format!("'{message}").as_str()));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn binary_log_search_and_xml_export_remain_distinct() -> threattrace_core::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let database = Database::open(dir.path().join("evtx.db"))?;
+    let importer = ImportService::new(database.clone());
+    let source = fixture("sample-events.evtx");
+    let job = importer
+        .start(
+            source,
+            "sample-events.evtx".into(),
+            ImportOptions::default(),
+        )
+        .await?;
+    let done = finished(&database, &job.id).await;
+    assert_eq!(done.imported, 7);
+    let page = database.query_events(&EventQuery {
+        query: "Synthetic".into(),
+        severity: vec![Severity::High],
+        source: Some("ThreatTrace-Demo".into()),
+        ..Default::default()
+    })?;
+    assert_eq!(page.total, 1);
+    let detail = database.inspect_event(page.items[0].id)?;
+    let source = detail.evtx.unwrap();
+    assert_eq!(source.source_sha256, done.source_sha256);
+    assert_ne!(source.source_sha256.as_ref(), Some(&detail.fingerprint));
+    let xml = dir.path().join("rendered.xml");
+    std::fs::write(&xml, &detail.raw)?;
+    let job = importer
+        .start(xml, "rendered.xml".into(), ImportOptions::default())
+        .await?;
+    let done = finished(&database, &job.id).await;
+    assert_eq!(done.format, ImportFormat::Xml);
+    assert_eq!((done.imported, done.duplicates), (1, 0));
+    let xml = database.inspect_event(8)?;
+    assert_eq!(xml.event.severity, detail.event.severity);
+    assert!(xml.evtx.is_none());
+    assert_ne!(xml.fingerprint, detail.fingerprint);
+    Ok(())
 }
